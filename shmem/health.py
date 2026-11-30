@@ -30,18 +30,24 @@ def _root():
 
 
 def _unit_env():
-    """Extract Environment=... assignments from the installed systemd unit."""
+    """Extract Environment=... assignments from the installed systemd unit.
+
+    Also merges drop-ins (<unit>.d/*.conf, lexicographic order, later wins) —
+    config may live in a drop-in (e.g. the 2026-11-30 router cutover), and
+    parsing only the main file would silently report the pre-cutover values.
+    """
     path = os.environ.get("SHMEM_UNIT", UNIT_DEFAULT)
     env = {}
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError:
-        return env, path
-    for m in re.finditer(r"^Environment=(.+)$", text, re.M):
-        for tok in m.group(1).split():
-            if "=" in tok:
-                k, v = tok.split("=", 1)
-                env.setdefault(k, v)
+    for f in [Path(path)] + sorted(Path(str(path) + ".d").glob("*.conf")):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for m in re.finditer(r"^Environment=(.+)$", text, re.M):
+            for tok in m.group(1).split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    env[k] = v
     return env, path
 
 
@@ -50,11 +56,17 @@ def _cfg():
     # process env wins (live service run); unit file is the fallback for manual runs
     url = os.environ.get("SUMMARIZE_MODEL_URL") or env.get("SUMMARIZE_MODEL_URL", "")
     model = os.environ.get("SUMMARIZE_MODEL") or env.get("SUMMARIZE_MODEL", "")
-    return url, model, unit
+    # optional bearer key (the router requires one on every request)
+    key = os.environ.get("SUMMARIZE_MODEL_KEY") or env.get("SUMMARIZE_MODEL_KEY", "")
+    return url, model, unit, key
+
+
+def _auth(key):
+    return {"Authorization": "Bearer " + key} if key else {}
 
 
 def check_config(root):
-    url, model, unit = _cfg()
+    url, model, unit, _ = _cfg()
     if not url or not model:
         # A tree may deliberately run keyword-only; warn, don't fail.
         return WARN, "model-config", ("SUMMARIZE_MODEL_URL/MODEL not set in env or %s — "
@@ -66,7 +78,7 @@ def check_config(root):
 
 
 def check_model(root):
-    url, model, _ = _cfg()
+    url, model, _, key = _cfg()
     if not url or not model:
         return WARN, "model-live", "not configured"
     if os.environ.get("SHMEM_HEALTH_PROBE") == "0":
@@ -74,9 +86,9 @@ def check_model(root):
     base = url.rstrip("/")
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")]
-    timeout = int(os.environ.get("SHMEM_HEALTH_TIMEOUT", "25"))
+    timeout = int(os.environ.get("SHMEM_HEALTH_TIMEOUT", "60"))
     try:
-        req = urllib.request.Request(base + "/models")
+        req = urllib.request.Request(base + "/models", headers=_auth(key))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ids = [m.get("id") for m in json.loads(resp.read().decode()).get("data", [])]
     except Exception as exc:
@@ -88,7 +100,9 @@ def check_model(root):
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": "ping"}],
                        "max_tokens": 4, "temperature": 0}).encode()
     try:
-        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        headers.update(_auth(key))
+        req = urllib.request.Request(url, data=body, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as exc:

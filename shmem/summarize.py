@@ -48,6 +48,7 @@ LOCK = os.path.join(ROOT, ".lock")
 
 ENDPOINT = os.environ.get("SUMMARIZE_MODEL_URL", "")
 MODEL = os.environ.get("SUMMARIZE_MODEL", "")
+MODEL_KEY = os.environ.get("SUMMARIZE_MODEL_KEY", "")
 MODEL_TIMEOUT = int(os.environ.get("SUMMARIZE_MODEL_TIMEOUT", "120"))
 MAX_TOKENS = int(os.environ.get("SUMMARIZE_MAX_TOKENS", "4000"))
 
@@ -337,7 +338,10 @@ def ask_model(transcript, date):
             "temperature": 0,
         }
     ).encode()
-    req = urllib.request.Request(ENDPOINT, data=body, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if MODEL_KEY:
+        headers["Authorization"] = "Bearer " + MODEL_KEY
+    req = urllib.request.Request(ENDPOINT, data=body, headers=headers)
     with urllib.request.urlopen(req, timeout=MODEL_TIMEOUT) as resp:
         d = json.loads(resp.read().decode("utf-8", "replace"))
     c = (d.get("choices") or [{}])[0].get("message", {}).get("content") or ""

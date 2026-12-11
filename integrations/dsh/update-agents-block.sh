@@ -9,6 +9,13 @@
 # Run it after each summarize run (see units/shmem-summarize.service ExecStartPost).
 set -uo pipefail
 export TZ="${SHMEM_TZ:-UTC}"
+# Snap lines are clipped to 140 CHARS. Do not use `cut -c`: measured on this host
+# (GNU cut, coreutils) it slices BYTES even under LC_ALL=C.utf8 — it had already
+# written a half-cut full-width comma into ~/.dsh/AGENTS.md, making the one file
+# every DSH session reads invalid UTF-8. python3 slices characters.
+clip140() { python3 -c 'import sys
+for line in sys.stdin:
+    print(line.rstrip("\n")[:140])'; }
 
 ROOT="${SHMEM_ROOT:-.}"
 AGENTS="${DSH_AGENTS_MD:-$HOME/.dsh/AGENTS.md}"
@@ -39,7 +46,7 @@ while IFS= read -r f; do
       if ($0 ~ /^```/) fence++
     }
     END { print block }
-  ' "$f" | awk 'NF' | awk '$0 != "§" && $0 !~ /^```/' | cut -c1-140 | head -12)
+  ' "$f" | awk 'NF' | awk '$0 != "§" && $0 !~ /^```/' | clip140 | head -12)
   [ -n "$snap" ] && break
 done < <(printf '%s\n' "$journals" | sort -r)
 recent=$(awk '

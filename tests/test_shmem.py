@@ -142,10 +142,14 @@ class ShmemTest(unittest.TestCase):
             shmem.fcntl = real
 
     def test_read_only_face_is_default(self):
-        self.assertEqual([t["name"] for t in shmem.mcp_tools()],
-                         ["memory_search", "memory_stats"])
+        # The read face carries the recall tools plus verdict/ledger — verdicts
+        # write only to the DERIVED index (ranking), never markdown, so they do
+        # not need --allow-write. The channels that touch markdown still do.
+        self.assertEqual(sorted(t["name"] for t in shmem.mcp_tools()),
+                         ["memory_feedback", "memory_ledger", "memory_search", "memory_stats"])
         self.assertEqual(sorted(t["name"] for t in shmem.mcp_tools(allow_write=True)),
-                         ["inbox_write", "memory_append", "memory_search", "memory_stats", "memory_write"])
+                         ["inbox_write", "memory_append", "memory_feedback", "memory_ledger",
+                          "memory_search", "memory_stats", "memory_write"])
 
     def test_quiet_guard_skips_growing_sessions(self):
         now = time.time()
@@ -778,6 +782,101 @@ class ShmemTest(unittest.TestCase):
         con.close()
         second = [(h["path"], h["lines"]) for h in shmem.search("zebra", limit=3)]
         self.assertEqual(first, second)
+
+    # ---------- recall governance: read audit + verdict feedback + ledger (2026-12-11) ----------
+
+    def _pair_tree(self):
+        # Two facts files whose BM25 scores tie exactly (same query tokens, one
+        # unique filler word each, same length) but whose CHUNK TEXTS differ —
+        # feedback is keyed by content hash, so identical files would share one
+        # ref and a verdict would lift both, proving nothing.
+        fa = shmem.SM / "facts"
+        fa.mkdir(exist_ok=True)
+        (fa / "alpha.md").write_text("# widget\n\nalpha design decision notes one\n", encoding="utf-8")
+        (fa / "beta.md").write_text("# widget\n\nalpha design decision notes two\n", encoding="utf-8")
+
+    def test_search_results_carry_ref(self):
+        # ref is the stable content-hash handle a caller passes to memory_feedback.
+        self._pair_tree()
+        res = shmem.search("widget alpha design")
+        self.assertTrue(res)
+        for r in res:
+            self.assertRegex(r["ref"], r"^[0-9a-f]{12}$")
+
+    def test_feedback_flips_ranking_and_clear_restores(self):
+        self._pair_tree()
+        base = shmem.search("widget alpha design")
+        self.assertTrue(base[0]["path"].endswith("alpha.md"))  # tie-break baseline
+        con = shmem.open_db()
+        self.addCleanup(con.close)
+        ok, _ = shmem.add_feedback(con, base[1]["ref"], "useful", agent="t1")
+        self.assertTrue(ok)
+        after = shmem.search("widget alpha design", con=con)
+        self.assertTrue(after[0]["path"].endswith("beta.md"))
+        ok, _ = shmem.add_feedback(con, base[1]["ref"], "clear", agent="t1")
+        self.assertTrue(ok)
+        back = shmem.search("widget alpha design", con=con)
+        self.assertTrue(back[0]["path"].endswith("alpha.md"))
+
+    def test_feedback_rejects_bad_inputs(self):
+        con = shmem.open_db()
+        self.addCleanup(con.close)
+        self.assertFalse(shmem.add_feedback(con, "zz11", "useful")[0])      # not hex
+        self.assertFalse(shmem.add_feedback(con, "abcd1234", "maybe")[0])   # not a verdict
+        self.assertFalse(shmem.add_feedback(con, "abcd1234", "useful")[0])  # no such chunk
+
+    def test_ledger_counts_and_retirement_hint(self):
+        self._pair_tree()
+        con = shmem.open_db()
+        self.addCleanup(con.close)
+        shmem.sync(con)
+        shmem.audit_search("q one", [{"text": "x" * 100, "path": "facts/a.md"}])
+        shmem.audit_search("q two", [])
+        ref = shmem.search("widget alpha design", con=con)[0]["ref"]
+        for i, v in enumerate(["useful", "useful", "useless", "useless", "useless", "useless"]):
+            self.assertTrue(shmem.add_feedback(con, ref, v, agent=f"a{i}")[0])
+        led = shmem.ledger(con)
+        self.assertEqual(led["searches"], 2)
+        self.assertEqual(led["zero_hit_searches"], 1)
+        self.assertEqual(led["injected_chars"], 100)
+        self.assertEqual(led["verdicts"], {"useful": 2, "useless": 4})
+        self.assertEqual(led["usefulness"], 0.33)
+        self.assertIn("hint", led)  # memory-eternal's honest exit condition surfaced
+
+    def test_audit_records_agent_and_never_the_results(self):
+        # ai-memory-mcp's rule: who/when/query/hits — the returned text never enters the audit.
+        shmem.audit_search("alpha query", [{"text": "x" * 100, "path": "facts/a.md"}], agent="tester")
+        rec = json.loads(shmem.audit_path().read_text(encoding="utf-8").strip())
+        self.assertEqual(rec["agent"], "tester")
+        self.assertEqual(rec["chars"], 100)
+        self.assertEqual(rec["top"], "facts/a.md")
+        self.assertNotIn("xxxx", json.dumps(rec))
+
+    def test_audit_redacts_secret_shaped_query(self):
+        # Queries are free text and may carry a secret; the event is still counted.
+        shmem.audit_search("password: hunter2secretvalue here", [])
+        text = shmem.audit_path().read_text(encoding="utf-8")
+        self.assertNotIn("hunter2secretvalue", text)
+        self.assertIn("redacted", text)
+        self.assertEqual(json.loads(text.strip())["hits"], 0)
+
+    def test_audit_rotation_keeps_one_old_copy(self):
+        os.environ["SHMEM_AUDIT_MAX_BYTES"] = "40"
+        self.addCleanup(os.environ.pop, "SHMEM_AUDIT_MAX_BYTES", None)
+        for i in range(6):
+            shmem.audit_search(f"query number {i}", [])
+        self.assertTrue(shmem.audit_path().exists())
+        self.assertTrue(shmem.audit_path().with_name("audit.jsonl.1").exists())
+
+    def test_mcp_exposes_feedback_and_ledger(self):
+        msgs = ('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+                '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')
+        env = dict(os.environ, SHMEM_ROOT=str(shmem.SM))
+        r = subprocess.run(["python3", str(ROOT / "tools" / "memory-search.py"), "--mcp"],
+                           input=msgs, env=env, capture_output=True, text=True, timeout=15)
+        names = [t["name"] for t in json.loads(r.stdout.splitlines()[1])["result"]["tools"]]
+        self.assertIn("memory_feedback", names)
+        self.assertIn("memory_ledger", names)
 
 
 if __name__ == "__main__":

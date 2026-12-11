@@ -3,6 +3,26 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [Unreleased]
+
+### Added
+- **Read audit** (`.index/audit.jsonl`): one line per query — who/when/query/hits/
+  injected chars/top path, never the returned text (ai-memory-mcp's rule); secret-shaped
+  queries are counted but redacted; size-based rotation, one old generation kept
+  (`SHMEM_AUDIT_MAX_BYTES`, default 1 MiB). Identity recorded via `--agent` / `SHMEM_AGENT`.
+- **Verdict feedback**: every search result now carries a stable `ref` (content-hash
+  prefix, same identity trick as `emb_cache`); `--feedback <ref> useful|useless|clear`
+  or the MCP `memory_feedback` tool records whether a chunk actually helped. One verdict
+  per (chunk, agent). Ranking: capped multiplier `1 + 0.15 × clamp(net, ±3)` (agentbrain's
+  anti-compounding cap) applied to the BM25/vector scores before fusion; exact no-op while
+  no verdict matches, so eval recall and the deterministic-tie tests are untouched.
+- **Recall ledger**: `--ledger [--days N]` / MCP `memory_ledger` — searches, zero-hit
+  share, injected chars, usefulness rate, and memory-eternal's retirement hint (usefulness
+  below 0.6 over 5+ verdicts → shrink the injection or turn recall off).
+- MCP read face grows to `memory_search / memory_stats / memory_feedback / memory_ledger`
+  (verdicts write only the DERIVED index — markdown still needs `--allow-write`).
+- eval: +2 probes (a second gw lexical probe, a second honesty negative).
+
 ## [0.9.0] - 2026-11-26
 
 ### Changed

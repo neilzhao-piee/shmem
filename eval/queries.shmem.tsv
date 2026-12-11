@@ -7,7 +7,7 @@ Tailscale 组网	network.md
 群晖 DS923 接管	infra.md
 SearXNG 自建搜索	services.md
 llama.cpp 并发 端口	models.md
-UDR7 dsh-admin 管理员	network.md
+UDR7 sshcmd askpass	network.md
 instabox 云沙箱	services.md
 AlphaESS 储能	alphaess.md
 听写小助手 word-dictation	services.md
@@ -18,4 +18,8 @@ ulp-go 内部 API 无鉴权	journal/2026-11.md
 div7a 官网 下线	journal/2026-11.md
 memory.db 可重建	INDEX.md
 proxmox pve01 集群	infra.md
-wqzp xuvael	[]
+# Rotated 2026-12-11: the previous probe (wqzp…) was contaminated — a journal entry
+# named the probe tokens, so its tokens were present in the corpus (see run.sh: a
+# probe that names itself self-contaminates). New tokens below are absent from the
+# tree; never write probe tokens into journal entries.
+zkvm qivony	[]

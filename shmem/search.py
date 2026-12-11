@@ -16,12 +16,18 @@ Usage:
   memory-search.py "query" [-n 8] [--json] [--vector]
   memory-search.py --rebuild
   memory-search.py --stats
+  memory-search.py --feedback <ref> useful|useless|clear   did that chunk actually help?
+  memory-search.py --ledger [--days 30]                    recall cost/benefit report
   memory-search.py --mcp            # stdio MCP server: tools/list + tools/call
   memory-search.py --mcp --allow-write   # also expose the three write tools
 
 Env:
   SHMEM_ROOT            memory directory to index (default: current working directory)
   SHMEM_DB              index path (default: <root>/.index/memory.db)
+  SHMEM_AGENT           who is calling, recorded in the read audit (CLI also has --agent)
+  SHMEM_AUDIT_MAX_BYTES rotate <root>/.index/audit.jsonl at this size (default 1 MiB,
+                        one old copy kept; the audit records who/when/query/hits,
+                        never the returned text, and redacts secret-shaped queries)
   SHMEM_SECRET_FILES    colon-separated list of credential files whose values must never
                         be indexed, e.g. /home/me/.secrets:~/.api-key
   SHMEM_EMBED_BASE_URL  OpenAI-compatible embeddings base, e.g. http://127.0.0.1:11434/v1
@@ -227,6 +233,15 @@ def open_db():
     # remove_indexed; the corpus churns slowly and 1000 vectors are ~10 MB.
     con.execute("CREATE TABLE IF NOT EXISTS emb_cache(hash TEXT PRIMARY KEY, vec BLOB)")
     con.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, hash TEXT, mtime REAL)")
+    # Verdicts: "did this chunk actually help?" Keyed by chash (content hash, not
+    # doc id: ids churn every re-index, texts don't — same identity trick as
+    # emb_cache). One verdict per (chunk, agent): the agent is part of the key so
+    # a fleet of agents can each record their own experience of the same chunk.
+    # Part of the DERIVED store: the index (feedback included) can be deleted
+    # wholesale and markdown stays the only authority.
+    con.execute("""CREATE TABLE IF NOT EXISTS feedback(
+        ref TEXT, agent TEXT, verdict TEXT, ts REAL,
+        PRIMARY KEY(ref, agent))""")
     return con
 
 
@@ -379,7 +394,7 @@ def bm25(con, query, limit):
         "SELECT f.rowid, bm25(fts, 1.0, 3.0) AS score FROM fts f JOIN docs d ON d.id = f.rowid "
         "WHERE fts MATCH ? ORDER BY score, d.path, d.start_line LIMIT ?",
         (match, limit * 3)).fetchall()
-    return [(rid, -sc) for rid, sc in rows]
+    return apply_fb(con, [(rid, -sc) for rid, sc in rows])
 
 
 def vector_recall(con, query, limit):
@@ -403,6 +418,7 @@ def vector_recall(con, query, limit):
             if cos >= EMBED_MIN:  # floor: below it the "match" is anisotropy noise,
                 scored.append((doc_id, cos))  # not signal (calibration: see EMBED_MIN)
     scored.sort(key=lambda x: -x[1])
+    scored = apply_fb(con, scored)
     # Empty result is a feature: search() then falls back to BM25 alone, so a
     # query nothing is close to returns what BM25 honestly has — or nothing.
     return scored[:limit * 3]
@@ -417,8 +433,129 @@ def fuse(bm, vv, limit):
     return sorted(ranks.items(), key=lambda x: -x[1])[:limit]
 
 
+# ---------- Recall governance: verdict feedback + read audit + ledger ----------
+# The two things four patrol rounds kept finding in other products and not here
+# (2026-12-11): read audit (who queried what, never the results) and verdicts
+# (did the recalled chunk actually help). Patterns are copied from
+# ai-memory-mcp (audit), agentbrain (capped use counts) and memory-eternal
+# (useful×2 − useless×2 with a retirement rule). None of it touches markdown:
+# verdicts live in the derived db, the audit is append-only JSONL in .index/.
+
+def audit_path():
+    return DB.parent / "audit.jsonl"
+
+
+def fb_factor(net):
+    """Capped relevance multiplier from net verdicts (agentbrain caps use_count
+    for the same reason: many verdicts on one chunk must not compound forever —
+    three already lift/bury it fully, more would make rank hereditary)."""
+    return 1.0 + 0.15 * max(-3, min(3, net))
+
+
+def apply_fb(con, scored):
+    """Re-order one retrieval list by verdict-adjusted score. Exact no-op while
+    no verdict matches (empty table short-circuits), so the eval gate and the
+    deterministic-tie tests stay stable until someone records feedback."""
+    counts = {}
+    for rid, verdict in con.execute(
+            "SELECT d.id, f.verdict FROM feedback f JOIN docs d ON d.chash = f.ref"):
+        counts[rid] = counts.get(rid, 0) + (1 if verdict == "useful" else -1)
+    if not counts:
+        return scored
+    out = [(rid, sc * fb_factor(counts.get(rid, 0))) for rid, sc in scored]
+    out.sort(key=lambda x: -x[1])
+    return out
+
+
+def add_feedback(con, ref, verdict, agent="cli"):
+    """Record one verdict against a result's ref (chash prefix). Returns (ok, msg)."""
+    if verdict not in ("useful", "useless", "clear"):
+        return False, f"verdict must be useful|useless|clear, got {verdict!r}"
+    ref = (ref or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{4,64}", ref):
+        return False, f"ref must be a hex prefix (>=4 chars) from a search result's ref field, got {ref!r}"
+    agent = (agent or "cli").strip()[:64] or "cli"
+    rows = con.execute("SELECT DISTINCT chash FROM docs WHERE chash LIKE ?", (ref + "%",)).fetchall()
+    if not rows:
+        return False, f"no indexed chunk matches ref {ref!r} (refs change when the text changes)"
+    if len(rows) > 1:
+        return False, f"ref {ref!r} is ambiguous ({len(rows)} chunks); pass a longer ref"
+    chash = rows[0][0]
+    if verdict == "clear":
+        con.execute("DELETE FROM feedback WHERE ref=? AND agent=?", (chash, agent))
+        con.commit()
+        return True, f"cleared verdict of {agent} on {chash[:12]}"
+    con.execute("INSERT OR REPLACE INTO feedback(ref,agent,verdict,ts) VALUES(?,?,?,?)",
+                (chash, agent, verdict, time.time()))
+    con.commit()
+    return True, f"marked {chash[:12]} {verdict} (agent {agent})"
+
+
+def audit_search(query, res, agent="cli"):
+    """Append one line per query to .index/audit.jsonl: who/when/what-query/
+    hits/injected chars/top path — never the returned text (ai-memory-mcp's
+    rule). Secret-shaped queries are counted but the text is redacted. Audit
+    failure must NEVER break recall, so everything here is best-effort."""
+    try:
+        ap = audit_path()
+        ap.parent.mkdir(parents=True, exist_ok=True)
+        try:  # size-based rotation, one old generation kept
+            if ap.exists() and ap.stat().st_size > int(os.environ.get("SHMEM_AUDIT_MAX_BYTES", "1048576")):
+                os.replace(ap, ap.with_name(ap.name + ".1"))
+        except OSError:
+            pass
+        q = (query or "")[:200]
+        if secret_hit(q):
+            q = "<redacted:secret-shaped query>"
+        rec = {"ts": round(time.time(), 3), "agent": (agent or "cli")[:64], "q": q,
+               "hits": len(res), "chars": sum(len(r["text"]) for r in res)}
+        if res:
+            rec["top"] = res[0]["path"]
+        with open(ap, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def ledger(con, days=30):
+    """Recall cost/benefit over the read audit + verdicts. The retirement rule
+    (memory-eternal's honest exit condition) is surfaced as a hint, not enforced:
+    if recall keeps not helping, shrink -n / the injection, or turn it off."""
+    cutoff = time.time() - days * 86400
+    try:
+        lines = audit_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    searches = zero_hit = hits = chars = 0
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if r.get("ts", 0) < cutoff:
+            continue
+        searches += 1
+        hits += r.get("hits", 0)
+        chars += r.get("chars", 0)
+        if not r.get("hits"):
+            zero_hit += 1
+    fb = {v: n for v, n in con.execute(
+        "SELECT verdict, count(*) FROM feedback WHERE ts>=? GROUP BY verdict", (cutoff,))}
+    useful, useless = fb.get("useful", 0), fb.get("useless", 0)
+    rate = round(useful / (useful + useless), 2) if useful + useless else None
+    out = {"days": days, "searches": searches, "zero_hit_searches": zero_hit,
+           "hits": hits, "injected_chars": chars,
+           "avg_injected_chars": (round(chars / searches) if searches else 0),
+           "verdicts": {"useful": useful, "useless": useless},
+           "usefulness": rate}
+    if rate is not None and useful + useless >= 5 and rate < 0.6:
+        out["hint"] = ("usefulness below 0.6 over 5+ verdicts — shrink -n or the injected "
+                       "summary, or turn recall off (retirement rule)")
+    return out
+
+
 def doc_row(con, rid):
-    return con.execute("SELECT path,start_line,end_line,heading,text FROM docs WHERE id=?", (rid,)).fetchone()
+    return con.execute("SELECT path,start_line,end_line,heading,text,chash FROM docs WHERE id=?", (rid,)).fetchone()
 
 
 def search(query, limit=8, vector=None, con=None):
@@ -447,9 +584,11 @@ def search(query, limit=8, vector=None, con=None):
             row = doc_row(con, rid)
             if not row:
                 continue
-            path, s, e, heading, text = row
+            path, s, e, heading, text, chash = row
+            # ref = content-hash prefix: the stable handle a caller uses with
+            # --feedback; survives re-index as long as the chunk text is unchanged.
             rec = {"path": path, "lines": [s, e], "heading": heading,
-                   "score": round(score, 4), "text": text}
+                   "score": round(score, 4), "ref": (chash or "")[:12], "text": text}
             (out if per_file.get(path, 0) < 2 else overflow).append(rec)
             per_file[path] = per_file.get(path, 0) + 1
         out = out[:limit]
@@ -557,11 +696,25 @@ def channel_write(con, kind, args):
 # ---------- MCP face (minimal stdio JSON-RPC, no deps) ----------
 def mcp_tools(allow_write=False):
     tools = [{"name": "memory_search",
-              "description": f"Query the shared memory (markdown at {SM}). Returns passages with file path and line numbers.",
-              "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+              "description": f"Query the shared memory (markdown at {SM}). Returns passages with file path, line numbers "
+                             "and a ref — pass that ref to memory_feedback when a passage did or did not help.",
+              "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
+                              "agent": {"type": "string", "description": "who is asking (recorded in the read audit)"}},
                               "required": ["query"]}},
              {"name": "memory_stats", "description": "Index size and whether the vector layer is active.",
-              "inputSchema": {"type": "object", "properties": {}}}]
+              "inputSchema": {"type": "object", "properties": {}}},
+             {"name": "memory_feedback",
+              "description": "Record whether one memory_search result actually helped (its ref field). "
+                             "useful/useless nudge future ranking (capped, per agent); clear removes your verdict. "
+                             "Touches only the derived index — never the markdown.",
+              "inputSchema": {"type": "object", "properties": {"ref": {"type": "string"},
+                              "verdict": {"enum": ["useful", "useless", "clear"]},
+                              "agent": {"type": "string"}},
+                              "required": ["ref", "verdict"]}},
+             {"name": "memory_ledger",
+              "description": "Recall cost/benefit over the read audit + verdicts: searches, zero-hit share, "
+                             "injected chars, usefulness rate, and the retirement hint when recall stops paying.",
+              "inputSchema": {"type": "object", "properties": {"days": {"type": "integer"}}}}]
     if allow_write:
         tools += [
             {"name": "memory_write",
@@ -617,10 +770,19 @@ def _mcp_loop(con, allow_write=False):
             args = msg.get("params", {}).get("arguments", {})
             if name == "memory_search":
                 res = search(args.get("query", ""), int(args.get("limit", 8)), con=con)
+                audit_search(args.get("query", ""), res, str(args.get("agent") or "mcp"))
                 content = json.dumps(res, ensure_ascii=False, indent=1)
             elif name == "memory_stats":
                 sync(con, embed_budget=EMBED_QUERY_MAX)
                 content = json.dumps(stats(con), ensure_ascii=False)
+            elif name == "memory_ledger":
+                content = json.dumps(ledger(con, int(args.get("days", 30))), ensure_ascii=False)
+            elif name == "memory_feedback":
+                ok, msg = add_feedback(con, args.get("ref", ""), args.get("verdict", ""),
+                                       str(args.get("agent") or "mcp"))
+                reply({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": msg}],
+                        "isError": not ok}})
+                continue
             elif name in ("memory_write", "memory_append", "inbox_write"):
                 if not allow_write:
                     reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown tool {name}"}})
@@ -649,6 +811,12 @@ def main(argv=None):
     ap.add_argument("--rebuild", action="store_true", help="incremental: re-index files changed since last index")
     ap.add_argument("--full", action="store_true", help="drop the index and rebuild from scratch")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--agent", default="", help="who is running this, recorded in the read audit (env SHMEM_AGENT)")
+    ap.add_argument("--feedback", nargs=2, metavar=("REF", "VERDICT"),
+                    help="record a verdict for one result's ref: useful | useless | clear")
+    ap.add_argument("--ledger", action="store_true",
+                    help="recall cost/benefit report (read audit + verdicts)")
+    ap.add_argument("--days", type=int, default=30, help="with --ledger: window in days (default 30)")
     ap.add_argument("--mcp", action="store_true", help="run as stdio MCP server")
     ap.add_argument("--allow-write", action="store_true",
                     help="with --mcp: expose memory_write / memory_append / inbox_write (default face is read-only)")
@@ -669,11 +837,21 @@ def main(argv=None):
             print(f"re-indexed {indexed} chunks, pruned {pruned} (changed or deleted files)"); did = True
         if a.stats:
             print(json.dumps(stats(con), ensure_ascii=False, indent=1)); did = True
+        if a.ledger:
+            print(json.dumps(ledger(con, a.days), ensure_ascii=False, indent=1)); did = True
+        if a.feedback:
+            who = a.agent or os.environ.get("SHMEM_AGENT", "cli")
+            ok, fm = add_feedback(con, a.feedback[0], a.feedback[1], who)
+            print(fm)
+            if not ok:
+                return 1
+            did = True
         if not a.query:
             if not did:
                 ap.print_help()
             return
         res = search(a.query, a.limit, a.vector, con=con)
+        audit_search(a.query, res, a.agent or os.environ.get("SHMEM_AGENT", "cli"))
         if a.json:
             print(json.dumps(res, ensure_ascii=False, indent=1))
         elif not res:

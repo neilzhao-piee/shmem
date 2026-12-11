@@ -86,7 +86,7 @@ wire its injection door:
 |---|---|
 | a bootstrap file (DSH `AGENTS.md`, Claude `CLAUDE.md`, …) | `integrations/dsh/update-agents-block.sh` — maintains a marker-delimited block in the file |
 | a session hook (hermes `pre_llm_call`) | `integrations/hermes/inject-shared-memory.sh` — injects the digest once per session |
-| MCP | `tools/memory-search.py --mcp` (stdio; read tools `memory_search`, `memory_stats`; write tools `memory_write`, `memory_append`, `inbox_write` only with `--allow-write`) |
+| MCP | `tools/memory-search.py --mcp` (stdio; read tools `memory_search`, `memory_stats`, `memory_feedback`, `memory_ledger`; write tools `memory_write`, `memory_append`, `inbox_write` only with `--allow-write`) |
 | nothing (sandboxed) | paste/upload `DIGEST.md` — that's the whole integration |
 
 ### Install it instead (extra door, not the front door)
@@ -107,6 +107,7 @@ keeps working through `tools/`, which are shims into the package.
 | tool | what it does | deps |
 |---|---|---|
 | `tools/memory-search.py` | FTS5 index over the markdown; **CJK character-bigram tokenizer** (no jieba); incremental re-index by content hash; returns snippets with file + line numbers; deterministic tie-break (`path,start_line`, not rowid) + per-file cap of 2 in the result window; derived `DIGEST.md` is excluded from the index; CLI **and** MCP stdio server; vector layer (RRF fusion) auto-enabled when an embed endpoint is configured (env or `<root>/.embed.json`), embeddings content-addressed so appends pay only new chunks; MCP write tools (three channels, flock, secret guard) only with `--allow-write` | Python 3 stdlib |
+| recall governance | read audit (`.index/audit.jsonl`: who/when/query/hits, never results, secret-shaped queries redacted, size rotation); verdict feedback (`--feedback <ref> useful|useless|clear` — results carry a content-hash `ref`, ranking boost capped at ±45%); `--ledger` recall cost/benefit report with a retirement hint when usefulness stays below 0.6 — all derived-store only, markdown untouched | Python 3 stdlib |
 | `tools/summarize-sessions.py` | daily harvest: incremental scan of agent session history → model extracts durable facts → appended to `journal/` under `flock`; quality gate (≤6 lines, no invented dates, no credential patterns, no process chatter — progress talk, transcript echoes, shell echoes); quiet guard + dedup (`SHMEM_QUIET_SECONDS`=600 — growing sessions are summarized only after they settle, identical blocks are never re-appended); keyword fallback when the model is down; pluggable session adapters (DSH + hermes included) | Python 3 stdlib |
 | `tools/make-digest.sh` | builds `DIGEST.md` (≤9KB, line-boundary budget): INDEX structure slice + facts section map + 5 newest auto-summaries across journal files + newest private-memory snapshot (older-file fallback); header carries `health-check.py --oneline` | bash + awk |
 | `integrations/dsh/update-agents-block.sh` | refreshes the auto-injected block in DSH's `AGENTS.md` between markers | bash + awk |

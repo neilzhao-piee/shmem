@@ -16,6 +16,8 @@ HELP = """shmem — shared memory for agents (markdown + sqlite index, no server
 Set SHMEM_ROOT to your memory tree, then:
 
   shmem search <query> [-n N] [--json] [--vector]   query-time recall (BM25 + optional vector)
+  shmem feedback <ref> <useful|useless|clear>       did that chunk help? nudges future ranking (capped)
+  shmem ledger [--days N]                           recall cost/benefit report (read audit + verdicts)
   shmem index [--full]                              re-index what changed
   shmem stats                                       index size + stalled inbox deliveries
   shmem serve [--mcp] [--allow-write]               stdio MCP server (read-only by default)
@@ -53,6 +55,10 @@ def main(argv=None):
         return search.main(["--rebuild"] + rest) or 0
     if cmd == "stats":
         return search.main(["--stats"] + rest) or 0
+    if cmd == "feedback":
+        return search.main(["--feedback"] + rest) or 0
+    if cmd == "ledger":
+        return search.main(["--ledger"] + rest) or 0
     if cmd == "serve":
         return search.main(["--mcp"] + rest) or 0
     if cmd == "summarize":

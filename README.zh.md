@@ -104,7 +104,7 @@ SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio 服务，默认只读
 | `tools/make-digest.sh` | 生成 `DIGEST.md`（≤9KB，按行截断）：INDEX 头部 + facts 速览 + 跨 journal 文件取最新 5 条自动摘要 + 最新私有记忆快照（旧文件回退） | bash + awk |
 | `integrations/dsh/update-agents-block.sh` | 在 DSH 的 `AGENTS.md` 标记区间里刷新自动注入块 | bash + awk |
 | `integrations/hermes/snapshot-memory.sh` | 对方 agent 的私有 `MEMORY.md`/`USER.md` 变化时追加进 journal | bash + sha256sum/shasum + flock（有 python3 回退） |
-| `eval/run.sh` | 对提交进仓库的合成样例跑 recall 测试（23 对，含中文和"查不到不许编"的诚实用例）；任何检索改动必须保持 100%——这就是 CI 门槛 | bash + python3 |
+| `eval/run.sh` | 对提交进仓库的合成样例跑 recall 测试（27 对，含中文和两个"查不到不许编"的诚实用例）；任何检索改动必须保持 100%——这就是 CI 门槛。真实树另有一套：`QUERIES=eval/queries.shmem.tsv ROOT=/root/shared-memory bash eval/run.sh`（25 对，每问一个无歧义文件；语料开始包含探针词时轮换探针） | bash + python3 |
 | `tests/test_shmem.py` | 协议强制部分的单元测试：中文二元组切分、secret guard（模式 + 凭证值）、slug 规则、三条写通道、默认只读面 | Python 3 标准库 |
 | `integrations/hermes/inject-shared-memory.sh` | hermes `pre_llm_call` hook：刷新 digest、快照记忆、每会话注入一次 | bash + python3 |
 
@@ -150,4 +150,4 @@ shmem 诞生于让两个长跑 agent（DSH 编码 agent + hermes 助手 agent）
 
 ## 许可
 
-MIT——见 [LICENSE](LICENSE)。
+Apache-2.0——见 [LICENSE](LICENSE)。

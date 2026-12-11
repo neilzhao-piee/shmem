@@ -112,7 +112,7 @@ keeps working through `tools/`, which are shims into the package.
 | `tools/make-digest.sh` | builds `DIGEST.md` (≤9KB, line-boundary budget): INDEX structure slice + facts section map + 5 newest auto-summaries across journal files + newest private-memory snapshot (older-file fallback); header carries `health-check.py --oneline` | bash + awk |
 | `integrations/dsh/update-agents-block.sh` | refreshes the auto-injected block in DSH's `AGENTS.md` between markers | bash + awk |
 | `integrations/hermes/snapshot-memory.sh` | appends the other agent's private `MEMORY.md`/`USER.md` to the journal when they change | bash + sha256sum/shasum + flock (python3 fallbacks) |
-| `eval/run.sh` | recall harness over committed synthetic fixtures (23 pairs incl. CJK + a no-match honesty case); every search change must keep it at 100% — this is the CI gate. Real-tree set too: `QUERIES=eval/queries.shmem.tsv ROOT=/root/shared-memory bash eval/run.sh` (21 pairs, one unambiguous file each) | bash + python3 |
+| `eval/run.sh` | recall harness over committed synthetic fixtures (27 pairs incl. CJK + two no-match honesty cases); every search change must keep it at 100% — this is the CI gate. Real-tree set too: `QUERIES=eval/queries.shmem.tsv ROOT=/root/shared-memory bash eval/run.sh` (25 pairs, one unambiguous file each; rotate probes if the corpus starts containing them) | bash + python3 |
 | `tests/test_shmem.py` | unit tests for the protocol-enforcing parts: CJK bigrams, secret guard (pattern + credential values), slug rules, three write channels, read-only default face | Python 3 stdlib |
 | `integrations/hermes/inject-shared-memory.sh` | hermes `pre_llm_call` hook: refresh digest, snapshot memory, inject once per session | bash + python3 |
 
@@ -166,4 +166,4 @@ and is clearly labeled; everything else is agent-agnostic.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](LICENSE).

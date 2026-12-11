@@ -3,7 +3,7 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-11
 
 ### Added
 - **Read audit** (`.index/audit.jsonl`): one line per query — who/when/query/hits/

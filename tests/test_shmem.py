@@ -868,6 +868,14 @@ class ShmemTest(unittest.TestCase):
         self.assertTrue(shmem.audit_path().exists())
         self.assertTrue(shmem.audit_path().with_name("audit.jsonl.1").exists())
 
+    def test_audit_off_keeps_harness_out_of_the_ledger(self):
+        # eval/run.sh sets this: hundreds of harness queries must not dilute
+        # the ledger the retirement rule reads.
+        os.environ["SHMEM_AUDIT"] = "0"
+        self.addCleanup(os.environ.pop, "SHMEM_AUDIT", None)
+        shmem.audit_search("harness query", [{"text": "x", "path": "facts/a.md"}])
+        self.assertFalse(shmem.audit_path().exists())
+
     def test_mcp_exposes_feedback_and_ledger(self):
         msgs = ('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
                 '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')

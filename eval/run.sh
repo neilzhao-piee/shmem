@@ -10,6 +10,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 QUERIES="${QUERIES:-eval/queries.tsv}"
 MEMROOT="${ROOT:-examples}"
+# Harness queries are not fleet traffic: keep them out of the read audit so the
+# ledger (and its retirement rule) only ever sees real agent queries.
+export SHMEM_AUDIT=0
 # SHMEM_VECTOR=1 fuses the vector layer (endpoint from env or <root>/.embed.json;
 # tools/memory-search.py --full then embeds automatically when one is configured).
 # The harness PINS the default to --no-vector so recall numbers stay reproducible

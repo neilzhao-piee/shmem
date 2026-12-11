@@ -25,6 +25,8 @@ Env:
   SHMEM_ROOT            memory directory to index (default: current working directory)
   SHMEM_DB              index path (default: <root>/.index/memory.db)
   SHMEM_AGENT           who is calling, recorded in the read audit (CLI also has --agent)
+  SHMEM_AUDIT           0/off skips the read audit entirely (the eval harness uses this
+                        so harness traffic never dilutes the production ledger)
   SHMEM_AUDIT_MAX_BYTES rotate <root>/.index/audit.jsonl at this size (default 1 MiB,
                         one old copy kept; the audit records who/when/query/hits,
                         never the returned text, and redacts secret-shaped queries)
@@ -495,7 +497,11 @@ def audit_search(query, res, agent="cli"):
     """Append one line per query to .index/audit.jsonl: who/when/what-query/
     hits/injected chars/top path — never the returned text (ai-memory-mcp's
     rule). Secret-shaped queries are counted but the text is redacted. Audit
-    failure must NEVER break recall, so everything here is best-effort."""
+    failure must NEVER break recall, so everything here is best-effort.
+    SHMEM_AUDIT=0/off skips writing — the eval harness fires hundreds of
+    queries at a real tree and must not dilute the ledger the retirement rule reads."""
+    if os.environ.get("SHMEM_AUDIT", "").strip().lower() in ("0", "off", "no", "false"):
+        return
     try:
         ap = audit_path()
         ap.parent.mkdir(parents=True, exist_ok=True)

@@ -176,7 +176,32 @@ def check_files(root):
     return OK, "files", "journal %.1fd, digest %.1fd" % (jage, dage)
 
 
-CHECKS = (check_config, check_model, check_runs, check_files)
+def check_recall(root):
+    """The 0.10.0 retirement rule wired into the daily check: verdicts are the
+    fleet's own testimony about whether recall pays. Judge only once enough
+    verdicts accumulated — thin data must not WARN (memory-eternal's 60% floor)."""
+    try:
+        from . import search
+        con = search.open_db()
+        try:
+            led = search.ledger(con, days=30)
+        finally:
+            con.close()
+    except Exception as exc:
+        return WARN, "recall", "ledger unavailable: %s" % exc
+    v = led["verdicts"]
+    n = v["useful"] + v["useless"]
+    detail = ("%d searches (avg %d chars, %d zero-hit); verdicts %du/%dx%s" % (
+        led["searches"], led["avg_injected_chars"], led["zero_hit_searches"],
+        v["useful"], v["useless"],
+        ", usefulness %.2f" % led["usefulness"] if led["usefulness"] is not None else ""))
+    if led["usefulness"] is not None and n >= 5 and led["usefulness"] < 0.6:
+        return WARN, "recall", "usefulness %.2f over %d verdicts — shrink the injection or turn recall off (%s)" % (
+            led["usefulness"], n, detail)
+    return OK, "recall", detail
+
+
+CHECKS = (check_config, check_model, check_runs, check_files, check_recall)
 
 
 def run():

@@ -115,6 +115,7 @@ if [ -n "$MIRROR" ] && [ -e "$MIRROR" ] && ! grep -qE '^[[:space:]]*shmem-mirror
     echo '- 入口 `/root/shared-memory/INDEX.md`（`facts/`=当前事实、`journal/`=事件、`inbox/`=消息；`MEMORY.md` 只是存根，别再写它）。开始实质性任务前先读 `INDEX.md`，再按需读对应主题文件（`facts/` 已按主题拆分：fleet=机器索引表+指针、`machines/`=一机一文件、infra / network / models / imagegen / services / crm / agents / spoke…）。查某台机器 → 直接读 `facts/machines/<机器>.md` 或检索，别在 fleet.md 里找详情。'
     echo '- 快速了解近况读 `/root/shared-memory/DIGEST.md`（每日 ~05:30-05:40 AWST 随 summarizer 再生；其第 2 行是流水线健康行，出现 WARN/FAIL 先告知用户再决定是否继续依赖摘要）。'
     echo '- 查旧事用检索，别整篇读 journal：`SHMEM_ROOT=/root/shared-memory python3 /root/shared-memory/tools/memory-search.py "查询词" -n 8`（中文可查，返回文件+行号；markdown 是权威，`.index/memory.db` 可重建；查不到就明说，不要编）。'
+    echo '- 用了某条检索结果后随手记一笔：`SHMEM_ROOT=/root/shared-memory python3 /root/shared-memory/tools/memory-search.py --feedback <结果里的 ref> useful|useless --agent <你的名字>`；隔段时间 `…--ledger` 看召回值不值（有用率长期 <0.6 就该调小注入）。'
     echo '- 三条写入通道：事实变了→原地改 `facts/<主题>.md`；今天发生了什么→`flock -x /root/shared-memory/.lock` 后追加 `journal/<YYYY-MM>.md`；要通知 hermes→写 `inbox/TO-hermes.md`（≤20 行，结论+指针+要它做什么）。'
     echo '- 只写持久事实，带日期和来源（提交号/路径/脚本）；过时内容直接改或删；**密钥/密码绝不入共享记忆**，只写位置。'
     echo '- hermes 私有记忆（`/root/.hermes/memories/`）是冻结注入，共享文件不会自动进它上下文。更多规则在 `~/.dsh/AGENTS.md`（当前注入回归中，需主动读）。'

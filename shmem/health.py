@@ -201,7 +201,31 @@ def check_recall(root):
     return OK, "recall", detail
 
 
-CHECKS = (check_config, check_model, check_runs, check_files, check_recall)
+def check_git(root):
+    """Backstore visibility: a guard refusal (or an unreachable hub) silently
+    stalls the tree's delivery to other hosts — the daily check must say so.
+    Only meaningful when the tree is a git working copy; single-host trees are
+    silently skipped."""
+    try:
+        from . import gitback
+        st = gitback.status(root)
+    except Exception as exc:
+        return WARN, "git", "backstore unreadable: %s" % exc
+    if st is None:
+        return OK, "git", "no backstore (single-host tree)"
+    detail = ("branch %s: ahead %d behind %d dirty %d | last commit %s min ago" % (
+        st["branch"], st["ahead"], st["behind"], st["dirty"],
+        st["last_commit_age"] // 60))
+    if st["ahead"] > 0:
+        return WARN, "git", "local history not pushed — hub unreachable or push refused (%s)" % detail
+    if st["behind"] > 0:
+        return WARN, "git", "tree behind hub — the sync timer is not pulling (%s)" % detail
+    if st["dirty"] > 0 and st["last_commit_age"] > 6 * 3600:
+        return WARN, "git", "uncommitted for >6h with the sync timer on — a commit is being refused (guard? run tools/shmem-git.py sync) (%s)" % detail
+    return OK, "git", detail
+
+
+CHECKS = (check_config, check_model, check_runs, check_files, check_recall, check_git)
 
 
 def run():

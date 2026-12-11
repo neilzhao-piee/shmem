@@ -32,6 +32,11 @@ SHMEM_ROOT=/root/shared-memory python3 tools/shmem-git.py init \
     --hub /srv/git/shared-memory.git
 ```
 
+A URL hub (`https://…`, `git@…:…`, `ssh://…`) must already **exist on the git
+host** — `init` never creates a remote repo, only local bare ones. (The host's
+git transport must also work non-interactively: an ssh deploy key per repo, or a
+git credential helper for https.)
+
 This creates the bare hub if needed, turns the tree into a working copy, writes
 `.gitignore` (all derived state) and `.gitattributes` (`journal/* merge=union`),
 installs the **secret-guard pre-commit hook**, refuses to seed if the tree already

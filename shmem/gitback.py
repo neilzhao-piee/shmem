@@ -147,15 +147,19 @@ def has_upstream(root):
 # SHMEM_SECRET_FILES), and credential SHAPES (provider prefixes, JWTs, private keys,
 # and assignment values that actually look machine-made: >=12 chars of
 # [A-Za-z0-9+/=_-] mixing letters and digits). Prose-shaped values pass.
+# Prefixes need a real token start: \b is NOT enough, because in regex terms the
+# hyphen in `helpdesk-sk-legacy-tickets...` IS a boundary (a false positive seen in
+# production). The lookbehind forbids a preceding word char or hyphen.
+_TOKEN_START = r"(?<![A-Za-z0-9_-])"
 _CRED_SHAPES = re.compile(
-    r"""sk-[A-Za-z0-9_\-]{16,}          # OpenAI-style and friends
-      | ghp_[A-Za-z0-9]{20,}            # GitHub PAT
-      | github_pat_[A-Za-z0-9_]{20,}
-      | gho_[A-Za-z0-9]{20,}
-      | AKIA[0-9A-Z]{16}                # AWS access key id
-      | xox[baprs]-[A-Za-z0-9-]{10,}    # Slack
-      | AIza[0-9A-Za-z_\-]{20,}         # Google
-      | Bearer\s+eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}   # JWT bearer
+    rf"""{_TOKEN_START}sk-[A-Za-z0-9_\-]{{16,}}   # OpenAI-style and friends
+      | {_TOKEN_START}ghp_[A-Za-z0-9]{{20,}}      # GitHub PAT
+      | {_TOKEN_START}github_pat_[A-Za-z0-9_]{{20,}}
+      | {_TOKEN_START}gho_[A-Za-z0-9]{{20,}}
+      | {_TOKEN_START}AKIA[0-9A-Z]{{16}}          # AWS access key id
+      | {_TOKEN_START}xox[baprs]-[A-Za-z0-9-]{{10,}}   # Slack
+      | {_TOKEN_START}AIza[0-9A-Za-z_\-]{{20,}}   # Google
+      | Bearer\s+eyJ[A-Za-z0-9_-]{{10,}}\.[A-Za-z0-9_-]{{5,}}   # JWT bearer
       | -----BEGIN[ A-Z]*PRIVATE[ ]KEY-----
     """, re.VERBOSE)
 _CRED_ASSIGN = re.compile(
@@ -211,6 +215,11 @@ def report_guard(findings):
 # ---------------- one-time backstore init ----------------
 
 def init_hub(hub):
+    # Check the RAW string first: Path() collapses the "//" out of a URL, so a URL
+    # hub would otherwise look like a relative dir named "https:/..." — the exact
+    # junk a naive first attempt created on disk.
+    if "://" in str(hub):
+        return f"remote hub (must exist on the git host): {str(hub).strip()}"
     hub = Path(hub).expanduser()
     if (hub / "HEAD").exists():
         return f"hub already there: {hub}"
@@ -267,11 +276,12 @@ def init_backstore(root, hub):
     steps.append(write_if_absent(root / ".gitignore", GITIGNORE))
     steps.append(write_if_absent(root / ".gitattributes", GITATTRIBUTES))
     steps.append(install_hook(root))
+    hub_str = str(Path(hub).expanduser()) if "://" not in str(hub) else str(hub).strip()
     rc, remote = git(root, "remote", "get-url", "origin")
     if rc != 0:
-        git(root, "remote", "add", "origin", str(Path(hub).expanduser()), check=True)
+        git(root, "remote", "add", "origin", hub_str, check=True)
         steps.append("remote origin -> hub")
-    elif remote != str(Path(hub).expanduser()):
+    elif remote != hub_str:
         steps.append(f"NOTE: origin is {remote}, not {hub}")
     else:
         steps.append("remote origin already set")

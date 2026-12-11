@@ -3,6 +3,29 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.2] - 2026-12-11
+
+### Fixed
+- **URL hubs no longer corrupt** (`Path()` collapses the `//` out of a URL): the
+  first remote-hub init created a junk bare repo named `https:/...` on disk and a
+  collapsed `origin` URL. `init_hub` now treats any `://` hub as remote (the repo
+  must exist on the host — `init` never creates it there), and `init_backstore`
+  compares/adds the raw URL.
+- **Guard shape prefixes match at a real token start** — `\b` was not enough (the
+  hyphen inside `helpdesk-sk-legacy-...` IS a regex boundary; seen as a production
+  false positive on a FILENAME). Now a lookbehind forbids a preceding word char
+  or hyphen; both filename variants pinned in tests.
+- `shmem health` gains a `git` check: WARN when the backstore is not pushed
+  (hub unreachable / refused), when the tree is behind (the sync timer is not
+  pulling), or when a tree with the timer on stays dirty >6h (a commit is being
+  refused — most likely the guard). Single-host trees report "no backstore".
+
+### Notes
+- Production rollout on the fleet tree 2026-12-11: hub = private GitHub repo,
+  second copy = NAS Gitea via the existing mirror timer; 3 real leaked
+  credentials found and redacted by the new guard at first seed (a journal
+  auto-summary had written an OpenRouter key into its own title).
+
 ## [0.11.1] - 2026-12-11
 
 ### Fixed

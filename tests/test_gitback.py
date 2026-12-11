@@ -105,7 +105,11 @@ class GitbackTest(unittest.TestCase):
                  "字段 password: Y，**不是** created 列",
                  "token=按人权限，与设备无关",
                  "auth token=Stalwart 内置",
-                 "chat id 123456789012345 is not a secret"]
+                 "chat id 123456789012345 is not a secret",
+                 # the real production false positive: a FILENAME whose hyphens make
+                 # `\b` a boundary — `helpdesk-sk-legacy-...` is not an sk- key
+                 "见 `/root/research/frappe-helpdesk-sk-legacy-tickets-facts-2026-12-08.md`",
+                 "见 `/root/research/frappe-helpdesk-legacy-tickets-facts-2026-12-08.md`"]
         for line in prose:
             self.assertIsNone(gb.history_hit(line), line)
         shapes = ["key: sk-abcdefghij1234567890XYZ",
@@ -216,6 +220,24 @@ class GitbackTest(unittest.TestCase):
         self.assertEqual(st["branch"], "main")
         self.assertEqual(st["dirty"], 1)
         self.assertGreaterEqual(st["last_commit_age"], 0)
+
+    def test_health_check_git_states(self):
+        from shmem import health
+        plain = self.tmp / "plain"
+        (plain / "facts").mkdir(parents=True)
+        lvl, _name, detail = health.check_git(str(plain))
+        self.assertEqual(lvl, health.OK)
+        self.assertIn("no backstore", detail)
+        t = self._tree()
+        gb.init_backstore(t, self.hub)
+        lvl, _n, detail = health.check_git(str(t))
+        self.assertEqual(lvl, health.OK)
+        self.assertIn("ahead 0 behind 0 dirty 0", detail)
+        (t / "INDEX.md").write_text("# Index\n\n- local only\n", encoding="utf-8")
+        gb.sync(t, push=False)
+        lvl, _n, detail = health.check_git(str(t))
+        self.assertEqual(lvl, health.WARN)
+        self.assertIn("not pushed", detail)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,19 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.1] - 2026-12-11
+
+### Fixed
+- **History guard no longer blocks prose** (found at the first production seed: six
+  hits, all honest operational prose — `token = 82.5/85.1` battery percentages,
+  `token=按人权限` documentation text). A false positive in the pre-commit guard blocks
+  a whole tree forever, so history now uses its own rule (`history_hit`):
+  credential-FILE values verbatim, credential SHAPES (provider prefixes, JWTs,
+  private keys), and assignment values that look machine-made (≥12 chars of
+  `[A-Za-z0-9+/=_-]`, mixing letters and digits). Prose-shaped values pass.
+  A new test pins both directions.
+- `*.sha` machine-local snapshot markers are git-ignored (they were seed-tracked).
+
 ## [0.11.0] - 2026-12-11
 
 ### Added

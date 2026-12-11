@@ -95,6 +95,28 @@ class GitbackTest(unittest.TestCase):
 
     # ---------- guard ----------
 
+    def test_history_guard_prose_passes_shapes_refused(self):
+        # The history guard must not block a whole tree on prose — the first seed
+        # attempt on a real tree hit six lines, all prose (battery percentages,
+        # Chinese docs). But real credential shapes must never enter history.
+        prose = ["battery token = 82.5/85.1 now",
+                 "配置是 api_key: false，`/health` 正常",
+                 "见 `token=`），旧标签直接失效",
+                 "字段 password: Y，**不是** created 列",
+                 "token=按人权限，与设备无关",
+                 "auth token=Stalwart 内置",
+                 "chat id 123456789012345 is not a secret"]
+        for line in prose:
+            self.assertIsNone(gb.history_hit(line), line)
+        shapes = ["key: sk-abcdefghij1234567890XYZ",
+                  "ghp_" + "a1B2" * 6,
+                  "Authorization: Bearer eyJhbGciOiJIW1Ni9.eyJzdWIiOix",
+                  "-----BEGIN RSA PRIVATE KEY-----",
+                  "rotate token=A1b2C3d4E5f6G7h8 now",   # machine-made value
+                  "leaked HUBS3CR3TVAL"]                  # file value, verbatim
+        for line in shapes:
+            self.assertIsNotNone(gb.history_hit(line), line)
+
     def test_sync_refuses_secret_keeps_files_and_clears_index(self):
         t = self._tree()
         gb.init_backstore(t, self.hub)

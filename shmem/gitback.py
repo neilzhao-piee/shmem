@@ -16,9 +16,11 @@ worst it can do is refuse and report a conflict for a human to resolve.
 Write discipline on top of git:
 
 * **Guard before commit, not at index time.** History is forever: a credential value
-  that enters a commit cannot be scrubbed by editing the file later. So the indexer's
-  secret guard (``shmem.search.secret_hit`` + ``SHMEM_SECRET_FILES``) runs as a
-  pre-commit hook against the *staged* blobs.
+  that enters a commit cannot be scrubbed by editing the file later. So a pre-commit
+  hook checks the *staged* blobs with ``history_hit``: values from
+  ``SHMEM_SECRET_FILES`` verbatim, plus credential SHAPES (provider prefixes, JWTs,
+  private keys, machine-made assignment values). Deliberately stricter than the index
+  guard — prose that merely mentions ``token=`` must not block a whole tree.
 * **``journal/* merge=union``.** The journal is append-only, so two hosts appending to
   the same month must not collide. ``facts/`` deliberately gets no such attribute: a
   conflict there means two machines disagree about current truth, which is worth
@@ -35,16 +37,17 @@ paths only — never values):
   SHMEM_SECRET_FILES  colon-separated credential files whose VALUES the guard blocks
 """
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 try:
-    from .search import secret_hit
+    from .search import cred_values
 except ImportError:  # run as a bare script, like the tools/ shims
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from shmem.search import secret_hit
+    from shmem.search import cred_values
 
 try:
     import fcntl
@@ -65,6 +68,8 @@ GITIGNORE = """\
 *.bak
 *.bak-*
 .git-shmem.env
+# machine-local progress markers (snapshot tooling): each host tracks its own deltas
+*.sha
 # DIGEST.md is generated from the markdown every day; tracking it makes every two
 # hosts that ran the digest since their last sync conflict on a file no human reads
 # mid-merge. Each host regenerates its own — `make digest`, or the summarize timer.
@@ -133,6 +138,47 @@ def has_upstream(root):
 
 # ---------------- guard ----------------
 
+# The guard that protects HISTORY is stricter than the one that protects the INDEX,
+# on purpose. A false positive in the index costs one skipped chunk; a false positive
+# in the pre-commit guard blocks the whole memory tree forever — and operational prose
+# is full of honest `token=` / `password:` mentions (measured at first seed: six hits,
+# all prose — `token = 82.5/85.1` battery percentages, `token=按人权限` description).
+# So history refuses: credential-FILE values (verbatim, the list from
+# SHMEM_SECRET_FILES), and credential SHAPES (provider prefixes, JWTs, private keys,
+# and assignment values that actually look machine-made: >=12 chars of
+# [A-Za-z0-9+/=_-] mixing letters and digits). Prose-shaped values pass.
+_CRED_SHAPES = re.compile(
+    r"""sk-[A-Za-z0-9_\-]{16,}          # OpenAI-style and friends
+      | ghp_[A-Za-z0-9]{20,}            # GitHub PAT
+      | github_pat_[A-Za-z0-9_]{20,}
+      | gho_[A-Za-z0-9]{20,}
+      | AKIA[0-9A-Z]{16}                # AWS access key id
+      | xox[baprs]-[A-Za-z0-9-]{10,}    # Slack
+      | AIza[0-9A-Za-z_\-]{20,}         # Google
+      | Bearer\s+eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}   # JWT bearer
+      | -----BEGIN[ A-Z]*PRIVATE[ ]KEY-----
+    """, re.VERBOSE)
+_CRED_ASSIGN = re.compile(
+    r"""(?:password|passwd|secret|api[ _-]?key|token)\s*[:=]\s*
+        (?=[A-Za-z0-9+/=_\-]{12,}(?![A-Za-z0-9+/=_\-]))   # the WHOLE value is the shape
+        (?=[A-Za-z0-9+/=_\-]*[0-9])(?=[A-Za-z0-9+/=_\-]*[A-Za-z])[A-Za-z0-9+/=_\-]{12,}
+    """, re.VERBOSE | re.IGNORECASE)
+
+
+def history_hit(text):
+    """Reason string if this line is credential MATERIAL for history, else None."""
+    for v in cred_values():          # file values are refused verbatim, as ever
+        if v and v in text:
+            return "credential value from SHMEM_SECRET_FILES"
+    m = _CRED_SHAPES.search(text)
+    if m:
+        return f"credential shape ({m.group(0)[:24]!r})"
+    m = _CRED_ASSIGN.search(text)
+    if m:
+        return f"assignment of a machine-made value ({m.group(0)[:40]!r})"
+    return None
+
+
 def guard_staged(root):
     """Check staged blobs against the secret guard. Returns [(path, lineno, reason)]."""
     load_env_file(root)
@@ -147,7 +193,7 @@ def guard_staged(root):
             continue  # binary blob: nothing searchable, nothing to leak by line
         text = p.stdout.decode("utf-8", errors="replace")
         for i, line in enumerate(text.splitlines(), 1):
-            hit = secret_hit(line)
+            hit = history_hit(line)
             if hit:
                 findings.append((name, i, hit))
     return findings

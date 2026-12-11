@@ -100,6 +100,7 @@ SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio 服务，默认只读
 |---|---|---|
 | `tools/memory-search.py` | 对 markdown 建 FTS5 索引；**中文按字符二元组切分**（不依赖 jieba）；按内容哈希增量重建索引；返回片段 + 文件 + 行号；CLI **和** MCP stdio 服务两种面；向量层（RRF 融合）在配置了 embedding 端点时自动开启（环境变量或树内 `.embed.json`），向量按内容寻址、追加只嵌新 chunk；MCP 写工具（三通道 + flock + secret guard）仅在 `--allow-write` 时开放 | Python 3 标准库 |
 | 召回治理 | 读取审计（`.index/audit.jsonl`：谁/何时/查询/命中，**绝不记结果正文**，密钥形状的查询脱敏计数，按大小轮转）；结果反馈（`--feedback <ref> useful|useless|clear`——每条结果带内容哈希 `ref`，排序加权封顶 ±45%）；`--ledger` 召回成本/收益报表，有用率长期 <0.6 时给出退场提示——全部只落派生索引，markdown 不动 | Python 3 标准库 |
+| `tools/shmem-git.py` | 可选的 git 后备仓 / 多机同步：hub-and-spoke、`journal/* merge=union`、`facts/` 冲突即停、密钥守卫做成 pre-commit 钩子，子命令 `init`/`sync`/`status`/`guard-install`；见 `docs/MULTI-HOST.md` | Python 3 标准库 + git |
 | `tools/summarize-sessions.py` | 每日收割：增量扫描 agent 会话历史 → 模型抽取持久事实 → 在 `flock` 下追加进 `journal/`；质量闸门（≤6 行、不编日期、不含凭据模式、不含过程噪音——进度报告、对话回声、命令回显）；quiet guard + 去重（`SHMEM_QUIET_SECONDS`=600——仍在增长的会话结算后才摘要，逐字相同的块不再重复追加）；模型挂了退回关键词抽取；会话源可插拔（内置 DSH + hermes 两个 adapter） | Python 3 标准库 |
 | `tools/make-digest.sh` | 生成 `DIGEST.md`（≤9KB，按行截断）：INDEX 头部 + facts 速览 + 跨 journal 文件取最新 5 条自动摘要 + 最新私有记忆快照（旧文件回退） | bash + awk |
 | `integrations/dsh/update-agents-block.sh` | 在 DSH 的 `AGENTS.md` 标记区间里刷新自动注入块 | bash + awk |
@@ -121,7 +122,8 @@ SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio 服务，默认只读
 - **边界**：所有写入都有上限（每次运行 ≤4KB、每条 inbox 消息 ≤20 行、digest ≤9KB）；
 - **投递可靠**：每条 inbox 消息是 `TO-<agent>/` 下独立的一个文件，永不覆盖——未读的消息
   不会被下一条抹掉；`--stats` 会把超过三天的未读消息列为滞留投递；journal 追加
-  用 `flock` 串行化。设计上单机——要跨机就把 git 当同步层（当初特意选 markdown 就是为此）。
+  用 `flock` 串行化。设计上单机——要跨机就把 git 当同步层：`tools/shmem-git.py` +
+  [`docs/MULTI-HOST.md`](docs/MULTI-HOST.md)（当初特意选 markdown 就是为此）。
 
 ## 设计取舍与诚实的局限
 
@@ -133,8 +135,10 @@ SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio 服务，默认只读
   `--no-vector` / `SHMEM_VECTOR=0` 强制关闭（评测 harness 默认钉死关闭以保证可复现）。
 - **journal 是可检索的，不是可读的。** 没人通读它，这正是目的。如果你发现自己在滚动
   journal，说明 `facts/` 里少了一条。
-- **单机。** `flock` 只在一个主机上串行化写入。跨机共享靠 git（当初选 markdown 就是为此），
-  不靠 shmem 的任何特性。
+- **写入是单机的。** `flock` 只在一个主机上串行化写入。跨机共享是受支持的路径，走 git：
+  hub-and-spoke 同步、`journal/* merge=union` 自动并、`facts/` 冲突停下来等人裁决、
+  密钥守卫做成 pre-commit 钩子（历史是永久的，提交进去的值以后洗不掉）：
+  `tools/shmem-git.py`，见 [`docs/MULTI-HOST.md`](docs/MULTI-HOST.md)。
 - **summarizer 故意有损。** 它只保留本地模型认证的"仍然为真"；漏掉的留在会话历史里。
   它**从不**写 `facts/`——curated 的真相刻意由 agent/人写。
 - **不是数据库。** 并发模型 = 文件锁 + 纪律，不是事务。在"几个 agent、一台机器"的尺度上

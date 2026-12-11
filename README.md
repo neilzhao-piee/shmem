@@ -108,6 +108,7 @@ keeps working through `tools/`, which are shims into the package.
 |---|---|---|
 | `tools/memory-search.py` | FTS5 index over the markdown; **CJK character-bigram tokenizer** (no jieba); incremental re-index by content hash; returns snippets with file + line numbers; deterministic tie-break (`path,start_line`, not rowid) + per-file cap of 2 in the result window; derived `DIGEST.md` is excluded from the index; CLI **and** MCP stdio server; vector layer (RRF fusion) auto-enabled when an embed endpoint is configured (env or `<root>/.embed.json`), embeddings content-addressed so appends pay only new chunks; MCP write tools (three channels, flock, secret guard) only with `--allow-write` | Python 3 stdlib |
 | recall governance | read audit (`.index/audit.jsonl`: who/when/query/hits, never results, secret-shaped queries redacted, size rotation); verdict feedback (`--feedback <ref> useful|useless|clear` — results carry a content-hash `ref`, ranking boost capped at ±45%); `--ledger` recall cost/benefit report with a retirement hint when usefulness stays below 0.6 — all derived-store only, markdown untouched | Python 3 stdlib |
+| `tools/shmem-git.py` | optional git backstore / multi-host sync: hub-and-spoke, `journal/* merge=union`, facts conflicts stop the sync, secret guard as a pre-commit hook, `init`/`sync`/`status`/`guard-install`; see `docs/MULTI-HOST.md` | Python 3 stdlib + git |
 | `tools/summarize-sessions.py` | daily harvest: incremental scan of agent session history → model extracts durable facts → appended to `journal/` under `flock`; quality gate (≤6 lines, no invented dates, no credential patterns, no process chatter — progress talk, transcript echoes, shell echoes); quiet guard + dedup (`SHMEM_QUIET_SECONDS`=600 — growing sessions are summarized only after they settle, identical blocks are never re-appended); keyword fallback when the model is down; pluggable session adapters (DSH + hermes included) | Python 3 stdlib |
 | `tools/make-digest.sh` | builds `DIGEST.md` (≤9KB, line-boundary budget): INDEX structure slice + facts section map + 5 newest auto-summaries across journal files + newest private-memory snapshot (older-file fallback); header carries `health-check.py --oneline` | bash + awk |
 | `integrations/dsh/update-agents-block.sh` | refreshes the auto-injected block in DSH's `AGENTS.md` between markers | bash + awk |
@@ -132,7 +133,8 @@ nothing is hardcoded.
   overwritten, so an unread message cannot be erased by the next one; `--stats` lists inbox
   files older than three days as stalled deliveries;
   journal appends are serialized with `flock`. Single-host by design — for multi-host,
-  run git as the sync layer (markdown was chosen partly for this).
+  run git as the sync layer: `tools/shmem-git.py` + [`docs/MULTI-HOST.md`](docs/MULTI-HOST.md)
+  (markdown was chosen partly for this).
 
 ## Design notes & honest limits
 
@@ -147,8 +149,11 @@ nothing is hardcoded.
   reproducibility).
 - **The journal is searchable, not readable.** Nobody reads it whole; that's the point.
   If you find yourself scrolling, your `facts/` file is missing an entry.
-- **Single machine.** `flock` serializes writers on one host. Cross-host sharing works
-  via git (the files are markdown on purpose), not via any shmem feature.
+- **Single machine for writers.** `flock` serializes writers on one host. Cross-host
+  sharing is supported via git — hub-and-spoke sync with `journal/* merge=union`,
+  facts conflicts that stop for a human, and the secret guard enforced as a pre-commit
+  hook (history is forever; the value could not be scrubbed later): `tools/shmem-git.py`,
+  [`docs/MULTI-HOST.md`](docs/MULTI-HOST.md).
 - **The summarizer is lossy on purpose.** It only keeps what a local model certifies as
   still-true; anything it misses stays in the session history. It never writes to
   `facts/` — curated truth is deliberately human/agent-written.

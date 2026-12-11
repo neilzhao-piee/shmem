@@ -178,16 +178,18 @@ eval probe-hygiene guard. The production tree split `fleet.md` (100 KB) into
     vector arm without it. The prod index db also had a corrupt fts5 table
     (bulk DELETE/DROP failed); quarantined as `.index/memory.db.broken-*`,
     rebuilt — the index is derived and disposable, this is what that buys.
-19. **Git backstore for the memory tree (decision, not a feature).** The
-    authoritative markdown has no history — today's fleet split needed a
-    hand-written zero-loss verification script because there was no
-    `git diff` to answer "did we lose a line?". `git init` + auto-commit after
-    each timer run + the existing secret guard would give blame/rollback free.
-    Protocol must first rule: history is *derived* like the index (disposable,
-    never the entry point; secrets must never enter history — guard becomes a
-    pre-commit check). Parking-lot rule says promote at the first unrecoverable
-    manual edit; consider deciding early, the split was one edit away from
-    needing it.
+19. **DONE 2026-12-11 (v0.11.0) — git backstore shipped as the supported multi-host
+    path.** Decision taken with the user ("进行下一步开发" on this roadmap item); the
+    protocol revision it required is in the same release: PROTOCOL.md "History and
+    multi-host" — history is derived like the index (disposable, never the entry point,
+    generated files excluded), secrets never enter it (guard runs as a pre-commit check
+    against staged blobs), and conflicts are routed by channel shape (`journal/*`
+    union-merges, a `facts/` conflict stops the sync for a human). Reference topology
+    is hub-and-spoke (`docs/MULTI-HOST.md`); `units/shmem-git-sync.{service,timer}`
+    carry the timer. 10 new tests run the whole cross-host story against a local bare
+    hub: seed + idempotent init, refusal on pre-existing credential material, hook
+    blocking a manual commit, clone + guard-install, delivery between two trees,
+    union journal merge, facts conflict leaving no mid-rebase trap, status shape.
 20. **DONE 2026-11-26 — state now commits per session.** Hit live on 2026-11-26:
     a run killed by its own timeout after 12 sessions had written journal
     blocks but persisted no marker, so the next pass re-summarized the same

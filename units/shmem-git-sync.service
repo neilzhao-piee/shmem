@@ -1,0 +1,11 @@
+[Unit]
+Description=shmem git sync — commit local memory edits, rebase onto the hub, push
+
+[Service]
+Type=oneshot
+Environment=SHMEM_ROOT=@SHMEM_ROOT@ SHMEM_GIT_HUB=@SHMEM_GIT_HUB@
+ExecStart=/usr/bin/python3 @SHMEM_ROOT@/tools/shmem-git.py sync
+# The guard reads SHMEM_SECRET_FILES too, but git hooks get almost no environment —
+# list the credential FILES (paths only) in <root>/.git-shmem.env instead, and the
+# pre-commit guard will refuse their values on every commit, timer-run or manual.
+Nice=10

@@ -16,6 +16,8 @@ ROOT ?= $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 export SHMEM_ROOT := $(ROOT)
 export SHMEM_TZ ?= UTC
 PYTHON ?= python3
+# Set SHMEM_GIT_HUB to also install the multi-host git-sync timer (docs/MULTI-HOST.md).
+SHMEM_GIT_HUB ?=
 
 .PHONY: new search index digest summarize health stats test install-units clean
 
@@ -50,7 +52,7 @@ stats: ## index stats
 	$(PYTHON) $(ROOT)/tools/memory-search.py --stats
 
 test: ## run unit tests (stdlib unittest, CI gate)
-	$(PYTHON) $(ROOT)/tests/test_shmem.py
+	$(PYTHON) -m unittest discover -s $(ROOT)/tests
 
 install-units: ## install systemd user timer (DIR = memory root, defaults to ROOT)
 	@if ! systemctl --user show-environment >/dev/null 2>&1; then \
@@ -69,8 +71,16 @@ install-units: ## install systemd user timer (DIR = memory root, defaults to ROO
 	@dest="$$HOME/.config/systemd/user"; mkdir -p "$$dest"
 	@sed "s|@SHMEM_ROOT@|$(or $(DIR),$(ROOT))|g" units/shmem-summarize.service > "$$dest/shmem-summarize.service"
 	@sed "s|@SHMEM_ROOT@|$(or $(DIR),$(ROOT))|g" units/shmem-summarize.timer   > "$$dest/shmem-summarize.timer"
+	@if [ -n "$(SHMEM_GIT_HUB)" ]; then \
+	  for u in service timer; do \
+	    sed -e "s|@SHMEM_ROOT@|$(or $(DIR),$(ROOT))|g" -e "s|@SHMEM_GIT_HUB@|$(SHMEM_GIT_HUB)|g" \
+	        "units/shmem-git-sync.$$u" > "$$dest/shmem-git-sync.$$u"; \
+	  done; \
+	fi
 	systemctl --user daemon-reload
 	systemctl --user enable --now shmem-summarize.timer
+	@if [ -n "$(SHMEM_GIT_HUB)" ]; then systemctl --user enable --now shmem-git-sync.timer; \
+	  echo "git-sync timer installed (hub: $(SHMEM_GIT_HUB))"; fi
 	@echo "installed; check with: systemctl --user status shmem-summarize.timer"
 
 clean: ## remove all derived state (safe: everything rebuilds)

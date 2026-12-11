@@ -16,7 +16,7 @@ jobs:
       - run: python3 -m compileall -q shmem tools tests
       - run: find . -name '*.sh' -not -path './.git/*' -exec bash -n {} +
       - run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 shellcheck -S warning
-      - run: python3 -W error::ResourceWarning tests/test_shmem.py
+      - run: python3 -W error::ResourceWarning -m unittest discover -s tests
       # pip install is an extra door, not the front door — but it has to actually work.
       - name: install door
         run: |

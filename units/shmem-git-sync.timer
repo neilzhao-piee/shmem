@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep the shared-memory git history moving between hosts
+
+[Timer]
+# Sync is cheap (a few hundred ms when nothing changed) and it is how a write on one
+# machine becomes *delivered* on another: flock only serializes writers on one host,
+# so the pull half of this timer is the cross-host delivery step. Keep the interval
+# well below the point where two machines plausibly edit the same fact.
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=shmem-git-sync.service
+
+[Install]
+WantedBy=timers.target

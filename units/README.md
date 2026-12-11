@@ -74,6 +74,16 @@ make stats                     # index size + stalled inbox deliveries
 make summarize                 # run it by hand, same path the timer takes
 ```
 
+## Optional: the git-sync timer (multi-host trees only)
+
+`make install-units SHMEM_GIT_HUB=/srv/git/shared-memory.git` additionally installs
+`shmem-git-sync.{service,timer}` — commit local edits, rebase onto the hub, push, every
+15 minutes. Only enable it on trees set up by `tools/shmem-git.py init` (see
+`docs/MULTI-HOST.md`); on a single-host tree it is harmless but pointless. The service
+runs `Nice=10` and serializes itself with a lock file; the secret guard reads its
+credential-file list from `<root>/.git-shmem.env` because git hooks get almost no
+environment.
+
 ## A backfill loop cannot converge on a live host
 
 Running `make summarize` repeatedly "until processed=0" never terminates while

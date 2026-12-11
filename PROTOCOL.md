@@ -107,7 +107,10 @@ three days so a stalled queue is visible without anyone scrolling.
 1. **Never write passwords or keys.** Locations only (`/path/to/.env`). The reference
    implementation enforces this twice: the summarizer's prompt forbids it, the search index
    *skips lines* that look like `password = <value>` or contain values from configured
-   credential files. Defense in depth, but the rule is for the writers first.
+   credential files. When a git backstore is enabled there is a third enforcement point —
+   a pre-commit guard against staged blobs, because history is forever and a committed
+   value cannot be scrubbed by editing the file later. Defense in depth, but the rule is for
+   the writers first.
 2. **Facts carry a date and a source** (commit hash, file path, script name). "Probably X"
    is not a fact; either verify it or write it in the journal as an open question.
 3. **Revise, don't override.** Stale content is deleted or edited in place.
@@ -117,6 +120,27 @@ three days so a stalled queue is visible without anyone scrolling.
 5. **Budgets**: digest ≤9KB, inbox ≤20 lines per message, auto-summary ≤6 lines per session, ≤4KB per
    summarizer run. Small numbers on purpose — if a delivery doesn't fit, it is not a
    delivery, it is a document, and documents belong in facts/.
+
+## History and multi-host (optional backstore)
+
+A memory tree may be a git working copy, and on more than one machine it should be —
+the markdown was chosen so that git can carry it. Three protocol rules govern it:
+
+1. **History is derived, like the index.** It is disposable, it is never the entry point,
+   and losing it loses nothing but blame. Generated files (`.index/`, `DIGEST.md`, logs,
+   the summarizer state) stay out of it — each host regenerates its own.
+2. **Secrets must never enter history.** A committed value survives every later edit of
+   the file, so the secret guard runs as a pre-commit check against staged blobs — a
+   third enforcement point on Hard rule 1. A refused sync clears the index again; the
+   edits stay on disk.
+3. **Conflicts are routed the way the channels are shaped.** The journal is append-only,
+   so two hosts appending to the same month merge automatically (`merge=union`). A
+   `facts/` conflict means two machines disagree about current truth: sync stops, rebases
+   abort cleanly, and a human resolves it. Cross-host delivery is the sync timer's pull
+   half — `flock` only serializes writers on one host.
+
+Topology is a deployment choice, not a protocol rule; the reference implementation is
+hub-and-spoke (one bare hub, every host pushes/pulls only it) — see `docs/MULTI-HOST.md`.
 
 ## Per-agent injection (optional, recommended)
 

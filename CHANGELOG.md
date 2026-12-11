@@ -3,6 +3,24 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.0] - 2026-12-11
+
+### Added
+- **Git backstore / multi-host sync** (roadmap item 19): `tools/shmem-git.py` —
+  hub-and-spoke (`init` / `sync` / `status` / `guard-install`), a `.gitignore` covering
+  all derived state (including `DIGEST.md`: every host regenerates its own, and
+  tracking it guarantees cross-host conflicts on a machine-generated file),
+  `journal/* merge=union` so two hosts appending the same month never collide, and a
+  `facts/` conflict that STOPS the sync — rebase aborted, tree left clean, divergence
+  visible in `status` — because two machines disagreeing about current truth deserves
+  a human. The secret guard becomes a pre-commit check against staged blobs (history
+  is forever; a committed value cannot be scrubbed by editing the file later), and a
+  refused sync clears the index again so a later hookless `git commit` cannot smuggle
+  the staged value in. `units/shmem-git-sync.{service,timer}` + `make install-units
+  SHMEM_GIT_HUB=...`; wiring guide in `docs/MULTI-HOST.md`. PROTOCOL.md gains the
+  history rules: derived like the index, secrets never enter it, conflicts routed by
+  channel shape.
+
 ## [0.10.0] - 2026-12-11
 
 ### Added

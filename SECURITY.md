@@ -19,7 +19,11 @@ The indexer and the write channels refuse content that looks like a credential:
 
 - obvious patterns (`password = …`, `api_key: …`, 中文口令模式) are never indexed
   or written;
-- values listed in files named by `SHMEM_SECRET_FILES` are refused verbatim.
+- values listed in files named by `SHMEM_SECRET_FILES` are refused verbatim;
+- with a git backstore (multi-host trees) the same guard runs as a **pre-commit
+  check against staged blobs** — history is forever, and a committed value cannot
+  be scrubbed by editing the file later. Hooks never travel, so a fresh clone
+  re-arms it with `tools/shmem-git.py guard-install`.
 
 This is a **leak-resistance aid, not a vault**. Pattern guards cannot see every
 secret, and markdown is meant to be read by humans and agents. Follow the

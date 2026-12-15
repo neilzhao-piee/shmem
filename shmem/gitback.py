@@ -65,6 +65,7 @@ GITIGNORE = """\
 .*.log
 .lock
 .summarize-state.json
+.summarize-retry.json
 *.bak
 *.bak-*
 .git-shmem.env
@@ -124,6 +125,19 @@ def load_env_file(root):
 def root_from_cwd():
     root = os.environ.get("SHMEM_ROOT") or "."
     return Path(root).expanduser().resolve()
+
+
+def repo_root_from_cwd():
+    """Worktree root of the repository containing the current directory, or None.
+
+    Git runs a pre-commit hook from the repository's top level, so for
+    ``guard --staged`` this is the authoritative tree. A SHMEM_ROOT inherited from
+    the caller's environment may point at a *different* tree (a shell or test
+    runner that exported its own root); the hook must validate the index of the
+    tree actually being committed, never that other tree's index.
+    """
+    rc, out = git(".", "rev-parse", "--show-toplevel")
+    return Path(out).resolve() if rc == 0 and out else None
 
 
 def branch(root):
@@ -436,6 +450,9 @@ def main(argv=None):
             print(line)
         return 0
     if cmd == "guard":
+        # Anchor to the repository being committed; an inherited SHMEM_ROOT may
+        # name a different memory tree and must not redirect the guard.
+        root = opt("--root") or repo_root_from_cwd() or root
         findings = guard_staged(root)
         if findings:
             report_guard(findings)

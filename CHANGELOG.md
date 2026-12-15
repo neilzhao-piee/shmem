@@ -3,6 +3,33 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.3] - 2026-12-15
+
+### Fixed
+- **The pre-commit guard now validates the repository being committed.** `guard --staged`
+  anchors to `git rev-parse --show-toplevel`; an inherited `SHMEM_ROOT` pointing at a
+  different memory tree can no longer make the hook inspect that other tree's index (this
+  also made `make test` fail under the Makefile's exported `SHMEM_ROOT`). Regression test
+  added.
+- **Inbox staleness no longer goes blind on appends or per-message queues.** The stale
+  check scans `inbox/TO-<agent>/*.md` as well as legacy `inbox/TO-<agent>.md`, and judges
+  age by the filename date, the oldest dated section heading, and mtime — appending a fresh
+  section to a legacy file can no longer mask an old unread message. `shmem health`'s
+  `files` check now uses the same detector (previously it only looked at top-level files).
+- **Summarizer fallback sessions are retried automatically.** A fallback to keyword
+  extraction records the session in `.summarize-retry.json` instead of leaving the
+  low-quality block permanent; a later run retries it once the model is back, without
+  appending duplicate fallback blocks, and drops the retry after
+  `SUMMARIZE_FALLBACK_RETRIES` (default 3) attempts.
+- **Recall feedback nudge.** `shmem health` WARNs when a 30-day window has >20 searches
+  and zero `useful/useless` verdicts, so the feedback loop cannot silently sit unused.
+
+### Changed
+- The hermes `pre_llm_call` integration hook delivers pending inbox messages: it injects
+  every un-ACKed message (per-message queue or legacy single file) into the session
+  context, archives it to the journal under the protocol lock, and deletes the inbox file
+  (delivery = ACK).
+
 ## [0.11.2] - 2026-12-11
 
 ### Fixed

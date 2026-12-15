@@ -87,8 +87,12 @@ message lands beside the first instead of erasing an unread one, and a correctio
 message. The recipient handles each file, moves the content into `journal/`, and **deletes
 that file** (deletion is the ACK). A message that stays unread is a failure of delivery — if
 it sits there for a while, re-send it; `memory-search.py --stats` lists inbox files older than
-three days so a stalled queue is visible without anyone scrolling.
-(Legacy single files `inbox/TO-<other>.md` are still read and cleared the same way.)
+three days so a stalled queue is visible without anyone scrolling (age is the oldest
+dated section / filename date, not the file's mtime, so appending cannot hide an old
+message). (Legacy single files `inbox/TO-<other>.md` are still read and cleared the same
+way.) An integration hook may perform delivery and ACK in one step for its recipient:
+the hermes `pre_llm_call` hook injects every pending message into the session context,
+appends it to the journal under the lock, and deletes the inbox file — delivery equals ACK.
 
 ## Read protocol
 

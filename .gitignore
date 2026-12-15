@@ -1,6 +1,7 @@
 # derived state — disposable by design
 .index/
 .summarize-state.json
+.summarize-retry.json
 .summarize.log
 .hook.log
 .agent-mem.sha

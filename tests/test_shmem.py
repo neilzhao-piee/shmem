@@ -130,6 +130,41 @@ class ShmemTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(len(shmem.stats(con)["stale_inbox"]), 1)
 
+    def test_stats_legacy_inbox_uses_oldest_section_not_mtime(self):
+        # Appending a new section refreshes the legacy file's mtime; the stale check
+        # must still see the older unread message inside it.
+        con = shmem.open_db()
+        self.addCleanup(con.close)
+        box = shmem.SM / "inbox"
+        box.mkdir(parents=True)
+        old = shmem.now().date() - __import__("datetime").timedelta(days=5)
+        cur = shmem.now().date()
+        legacy = box / "TO-agent-c.md"
+        legacy.write_text(
+            f"## {old:%Y-%m-%d}（DSH→agent-c）：old notice\n- old conclusion\n\n"
+            f"## {cur:%Y-%m-%d}（DSH→agent-c）：fresh notice\n- new conclusion\n",
+            encoding="utf-8")
+        os.utime(legacy, None)  # freshly appended
+        st = shmem.stats(con)
+        paths = [e["path"] for e in st["stale_inbox"]]
+        self.assertEqual(paths, ["inbox/TO-agent-c.md"])
+        self.assertGreaterEqual(st["stale_inbox"][0]["age_days"], 5)
+
+    def test_health_flags_stale_inbox_in_message_directory(self):
+        from shmem import health
+        root = shmem.SM
+        for d in ("journal",):
+            (root / d).mkdir(parents=True, exist_ok=True)
+        (root / "journal" / f"{shmem.now():%Y-%m}.md").write_text("## today\n- ok\n", encoding="utf-8")
+        (root / "DIGEST.md").write_text("digest\n", encoding="utf-8")
+        box = root / "inbox" / "TO-agent-d"
+        box.mkdir(parents=True)
+        msg = box / f"{(shmem.now().date() - __import__('datetime').timedelta(days=5)):%Y-%m-%d}-old.md"
+        msg.write_text("old conclusion\n- pointer\n", encoding="utf-8")
+        lvl, _name, detail = health.check_files(root)
+        self.assertEqual(lvl, health.WARN)
+        self.assertIn("inbox/TO-agent-d", detail)
+
     def test_no_flock_platform_refuses(self):
         con = shmem.open_db()
         self.addCleanup(con.close)
@@ -211,13 +246,14 @@ class ShmemTest(unittest.TestCase):
         self.assertIn(block, seen)
 
     def test_fallback_output_is_marked_low_quality(self):
-        old = (summ.ROOT, summ.STATE, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model)
+        old = (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model)
         try:
             jr = shmem.SM / "journal"
             jr.mkdir(parents=True, exist_ok=True)
             transcript = "\n".join("决定 部署到 /srv/app 端口 8080 commit abc%03d" % i for i in range(30))
             summ.ROOT = str(shmem.SM)
             summ.STATE = str(shmem.SM / ".state.json")
+            summ.RETRY = str(shmem.SM / ".summarize-retry.json")
             summ.LOG = str(shmem.SM / ".log")
             summ.ENDPOINT, summ.MODEL = "http://x.invalid/v1/chat/completions", "m"
             summ.SOURCES = (("dsh", lambda: iter([("kk", "m1", "title", transcript, "2026-11-20")])),)
@@ -228,9 +264,61 @@ class ShmemTest(unittest.TestCase):
         except SystemExit:
             pass
         finally:
-            (summ.ROOT, summ.STATE, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model) = old
+            (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model) = old
         text = (jr / ("%s.md" % __import__("datetime").datetime.now(summ.TZ).strftime("%Y-%m"))).read_text(encoding="utf-8")
         self.assertIn("### auto-summary (LOW-QUALITY fallback) · 2026-11-20 · dsh · title", text)
+
+    def test_fallback_session_is_retried_until_model_succeeds(self):
+        old = (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL,
+               summ.SOURCES, summ.ask_model, summ.MAX_FALLBACK_RETRIES)
+        try:
+            jr = shmem.SM / "journal"
+            jr.mkdir(parents=True, exist_ok=True)
+            transcript = "\n".join("决定 部署到 /srv/app 端口 8080 commit abc%03d" % i for i in range(30))
+            summ.ROOT = str(shmem.SM)
+            summ.STATE = str(shmem.SM / ".state.json")
+            summ.RETRY = str(shmem.SM / ".summarize-retry.json")
+            summ.LOG = str(shmem.SM / ".log")
+            summ.ENDPOINT, summ.MODEL = "http://x.invalid/v1/chat/completions", "m"
+            summ.MAX_FALLBACK_RETRIES = 3
+            summ.SOURCES = (("dsh", lambda: iter([
+                ("kk", "1700000000:1", "title", transcript, "2026-11-20")])),)
+            journal = jr / ("%s.md" % __import__("datetime").datetime.now(summ.TZ).strftime("%Y-%m"))
+
+            def boom(t, d):
+                raise RuntimeError("down")
+            summ.ask_model = boom
+            summ.main([])
+            text = journal.read_text(encoding="utf-8")
+            self.assertEqual(text.count("LOW-QUALITY fallback"), 1)
+            retry = json.loads(Path(summ.RETRY).read_text(encoding="utf-8"))
+            self.assertEqual(retry["dsh:kk"]["attempts"], 1)
+            self.assertTrue(retry["dsh:kk"]["written"])
+
+            # model still down -> retried, but no duplicate fallback block
+            summ.main([])
+            text = journal.read_text(encoding="utf-8")
+            self.assertEqual(text.count("LOW-QUALITY fallback"), 1)
+            retry = json.loads(Path(summ.RETRY).read_text(encoding="utf-8"))
+            self.assertEqual(retry["dsh:kk"]["attempts"], 2)
+
+            # model recovers -> the pending session is retried and gets a good block
+            summ.ask_model = lambda t, d: "TOPIC: title\n- 部署到 /srv/app 端口 8080 commit abc001"
+            summ.main([])
+            text = journal.read_text(encoding="utf-8")
+            self.assertIn("### auto-summary · 2026-11-20 · dsh · title", text)
+            self.assertEqual(json.loads(Path(summ.RETRY).read_text(encoding="utf-8")), {})
+
+            # with a dead model the retry entry is dropped after MAX_FALLBACK_RETRIES
+            summ.STATE = str(shmem.SM / ".state2.json")
+            summ.RETRY = str(shmem.SM / ".retry2.json")
+            summ.ask_model = boom
+            for _ in range(3):
+                summ.main([])
+            self.assertEqual(json.loads(Path(summ.RETRY).read_text(encoding="utf-8")), {})
+        finally:
+            (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL,
+             summ.SOURCES, summ.ask_model, summ.MAX_FALLBACK_RETRIES) = old
 
     def test_state_committed_per_session_survives_mid_run_kill(self):
         # 2026-11-26 production: a run killed by its own timeout after 12 sessions
@@ -239,13 +327,14 @@ class ShmemTest(unittest.TestCase):
         # non-determinism made the near-duplicates miss the exact-text dedup.
         # Markers must reach disk as each session finishes, before any later
         # session can be killed.
-        old = (summ.ROOT, summ.STATE, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model)
+        old = (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model)
         calls = {"n": 0}
         try:
             jr = shmem.SM / "journal"
             jr.mkdir(parents=True, exist_ok=True)
             summ.ROOT = str(shmem.SM)
             summ.STATE = str(shmem.SM / ".state.json")
+            summ.RETRY = str(shmem.SM / ".summarize-retry.json")
             summ.LOG = str(shmem.SM / ".log")
             summ.ENDPOINT, summ.MODEL = "http://x.invalid/v1/chat/completions", "m"
             transcript = "\n".join("决定 部署到 /srv/app 端口 8080 commit abc%03d" % i for i in range(30))
@@ -280,7 +369,7 @@ class ShmemTest(unittest.TestCase):
             summ.ask_model = counting
             summ.main([])
         finally:
-            (summ.ROOT, summ.STATE, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model) = old
+            (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT, summ.MODEL, summ.SOURCES, summ.ask_model) = old
         self.assertEqual(state_calls["n"], 1)  # only the never-marked s2 re-entered
         state = json.loads(Path(state_file).read_text(encoding="utf-8"))
         self.assertEqual(sorted(state), ["dsh:s1", "dsh:s2"])
@@ -842,6 +931,15 @@ class ShmemTest(unittest.TestCase):
         self.assertEqual(led["verdicts"], {"useful": 2, "useless": 4})
         self.assertEqual(led["usefulness"], 0.33)
         self.assertIn("hint", led)  # memory-eternal's honest exit condition surfaced
+
+    def test_health_recall_warns_when_searches_have_no_verdicts(self):
+        from shmem import health
+        self.addCleanup(os.environ.pop, "SHMEM_AUDIT", None)
+        for i in range(21):
+            shmem.audit_search(f"q{i}", [{"text": "x" * 10, "path": "facts/a.md"}])
+        lvl, _name, detail = health.check_recall(shmem.SM)
+        self.assertEqual(lvl, health.WARN)
+        self.assertIn("verdicts", detail)
 
     def test_audit_records_agent_and_never_the_results(self):
         # ai-memory-mcp's rule: who/when/query/hits — the returned text never enters the audit.

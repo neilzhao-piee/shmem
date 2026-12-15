@@ -59,7 +59,7 @@ import sqlite3
 import struct
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 try:
@@ -605,17 +605,76 @@ def search(query, limit=8, vector=None, con=None):
             con.close()
 
 
+INBOX_STALE_DAYS = 3
+_INBOX_DATE_RE = re.compile(r"^#{1,6}\s+(\d{4}-\d{2}-\d{2})\b")
+
+
+def inbox_age_days(path, now_dt=None):
+    """Age in days of the oldest un-ACKed message carried by one inbox file.
+
+    Per-message files live at inbox/TO-<agent>/YYYY-MM-DD-<slug>.md; legacy
+    single files inbox/TO-<agent>.md may hold several appended dated sections.
+    Appending a new message must not reset the age of an older unread one, so
+    the age is the strongest signal across the filename date, the oldest dated
+    section heading, and the file mtime.
+    """
+    now_dt = now_dt or now()
+    ages = []
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", path.name)
+    if m:
+        try:
+            ages.append(max(0, (now_dt.date() - date.fromisoformat(m.group(1))).days))
+        except ValueError:
+            pass
+    try:
+        oldest = None
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                mm = _INBOX_DATE_RE.match(line)
+                if not mm:
+                    continue
+                try:
+                    d = date.fromisoformat(mm.group(1))
+                except ValueError:
+                    continue
+                oldest = d if oldest is None or d < oldest else oldest
+        if oldest is not None:
+            ages.append(max(0, (now_dt.date() - oldest).days))
+    except OSError:
+        pass
+    try:
+        ages.append((time.time() - path.stat().st_mtime) / 86400)
+    except OSError:
+        pass
+    return max(ages) if ages else 0.0
+
+
+def inbox_stale(root=None, days=INBOX_STALE_DAYS, now_dt=None):
+    """Un-ACKed inbox messages older than `days`.
+
+    Scans both layouts: per-message files under inbox/TO-<agent>/ and legacy
+    single files inbox/TO-<agent>.md (by the oldest dated section, so appending a
+    fresh message to a legacy file cannot hide an old unread one).
+    """
+    root = Path(root) if root else SM
+    inbox = root / "inbox"
+    stale = []
+    if not inbox.is_dir():
+        return stale
+    for p in sorted(inbox.rglob("*.md")):
+        age = inbox_age_days(p, now_dt)
+        if age > days:  # an unread inbox message is a delivery failure waiting to happen
+            stale.append({"path": str(p.relative_to(root)), "age_days": round(age, 1)})
+    return stale
+
+
 def stats(con):
     n = con.execute("SELECT count(*) FROM docs").fetchone()[0]
     files = con.execute("SELECT count(DISTINCT path) FROM docs").fetchone()[0]
     emb = con.execute("SELECT count(*) FROM emb_cache").fetchone()[0]
-    stale = []
-    for p in sorted((SM / "inbox").rglob("*.md")):
-        age = (now().timestamp() - p.stat().st_mtime) / 86400
-        if age > 3:  # an unread inbox file is a delivery failure waiting to happen
-            stale.append({"path": str(p.relative_to(SM)), "age_days": round(age, 1)})
     return {"docs": n, "files": files, "embeddings": emb, "db": str(DB),
-            "vector_enabled": bool(EMBED_BASE and EMBED_MODEL), "stale_inbox": stale}
+            "vector_enabled": bool(EMBED_BASE and EMBED_MODEL),
+            "stale_inbox": inbox_stale(SM)}
 
 
 # ---------- Write face (three channels, protocol-enforced; MCP-only, opt-in) ----------

@@ -168,7 +168,12 @@ def check_files(root):
         issues.append("DIGEST.md missing")
     elif dage > 7:
         issues.append("digest %.0fd" % dage)
-    stale = [p.name for p in (root / "inbox").glob("TO-*") if (_mtime_days(p) or 0) > 7] if (root / "inbox").is_dir() else []
+    stale = []
+    try:
+        from . import search as _search
+        stale = [e["path"] for e in _search.inbox_stale(root)]
+    except Exception:
+        stale = []
     if issues:
         return WARN, "files", "; ".join(issues) + ("; stale inbox: %s" % ", ".join(stale) if stale else "")
     if stale:
@@ -198,6 +203,9 @@ def check_recall(root):
     if led["usefulness"] is not None and n >= 5 and led["usefulness"] < 0.6:
         return WARN, "recall", "usefulness %.2f over %d verdicts — shrink the injection or turn recall off (%s)" % (
             led["usefulness"], n, detail)
+    if led["searches"] > 20 and n == 0:
+        return WARN, "recall", "no verdicts over %d searches — agents should record --feedback <ref> useful|useless after using a result (%s)" % (
+            led["searches"], detail)
     return OK, "recall", detail
 
 

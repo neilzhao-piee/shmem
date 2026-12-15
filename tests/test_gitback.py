@@ -147,6 +147,24 @@ class GitbackTest(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("shmem guard", p.stderr)
 
+    def test_precommit_hook_uses_repo_root_not_foreign_shmem_root(self):
+        # A shell or test runner that exports SHMEM_ROOT for *another* memory tree
+        # must not redirect the hook: the guard has to check the tree being committed.
+        t = self._tree()
+        gb.init_backstore(t, self.hub)
+        other = self._tree("other")
+        (t / "facts" / "fleet.md").write_text(
+            "# Fleet\n\n- box A runs X.\n- token=HUBS3CR3TVAL\n", encoding="utf-8")
+        git(t, "add", "-A")
+        env = os.environ.copy()
+        env["SHMEM_ROOT"] = str(other)
+        p = subprocess.run(["git", "-C", str(t), "commit", "-m", "oops"],
+                           capture_output=True, text=True, env=env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("shmem guard", p.stderr)
+        rc, out, _ = git(t, "log", "--oneline", "-1")
+        self.assertNotIn("oops", out)
+
     def test_guard_install_on_clone_then_blocks(self):
         # Hooks never travel; guard-install is how a clone re-arms the guard.
         t = self._tree()

@@ -43,6 +43,7 @@ except Exception:
 
 ROOT = os.environ.get("SHMEM_ROOT", ".")
 STATE = os.path.join(ROOT, ".summarize-state.json")
+RETRY = os.path.join(ROOT, ".summarize-retry.json")
 LOG = os.path.join(ROOT, ".summarize.log")
 LOCK = os.path.join(ROOT, ".lock")
 
@@ -53,6 +54,7 @@ MODEL_TIMEOUT = int(os.environ.get("SUMMARIZE_MODEL_TIMEOUT", "120"))
 MAX_TOKENS = int(os.environ.get("SUMMARIZE_MAX_TOKENS", "4000"))
 
 MAX_SESSIONS_PER_RUN = 12
+MAX_FALLBACK_RETRIES = int(os.environ.get("SUMMARIZE_FALLBACK_RETRIES", "3"))
 MAX_TRANSCRIPT_CHARS = 3500
 MAX_OUTPUT_BYTES = 4000
 MIN_CONTENT_CHARS = 300
@@ -115,6 +117,42 @@ def save_state(state):
         os.replace(tmp, STATE)
     except Exception as exc:
         log("state write failed: %s" % exc)
+
+
+def load_retry():
+    try:
+        with open(RETRY, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_retry(retry):
+    try:
+        tmp = RETRY + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(retry, fh, ensure_ascii=False)
+        os.replace(tmp, RETRY)
+    except Exception as exc:
+        log("retry state write failed: %s" % exc)
+
+
+def note_fallback(sid, marker, retry, wrote_block, how=""):
+    """Remember a session that fell back to keyword extraction so a later run
+    (once the model is back) retries it instead of leaving the low-quality block
+    permanently. The entry is dropped after MAX_FALLBACK_RETRIES attempts, so a
+    host with a permanently dead model does not retry every session forever."""
+    rec = retry.get(sid) if isinstance(retry.get(sid), dict) else {}
+    same = rec.get("marker") == marker
+    attempts = (rec.get("attempts", 0) if same else 0) + 1
+    written = (bool(rec.get("written")) if same else False) or bool(wrote_block)
+    if attempts >= MAX_FALLBACK_RETRIES:
+        retry.pop(sid, None)
+        log("%s fallback retries exhausted after %d attempt(s) (%s)" % (sid, attempts, how))
+    else:
+        retry[sid] = {"marker": marker, "attempts": attempts, "written": written}
+    save_retry(retry)
 
 
 def mark_done(state, sid, marker):
@@ -423,6 +461,7 @@ def main(argv=None):
         prog="shmem summarize",
         description="summarize agent sessions into journal/ (configured entirely by environment)").parse_args(argv)
     state = load_state()
+    retry = load_retry()
     month = datetime.now(TZ).strftime("%Y-%m")
     os.makedirs(os.path.join(ROOT, "journal"), exist_ok=True)
     journal = os.path.join(ROOT, "journal", "%s.md" % month)
@@ -440,9 +479,11 @@ def main(argv=None):
             if processed >= MAX_SESSIONS_PER_RUN:
                 break
             sid = "%s:%s" % (agent, key)
-            if state.get(sid) == marker:
+            rec = retry.get(sid)
+            pending_retry = isinstance(rec, dict) and rec.get("marker") == marker
+            if state.get(sid) == marker and not pending_retry:
                 continue
-            if marker_equivalent(state.get(sid), marker):
+            if not pending_retry and marker_equivalent(state.get(sid), marker):
                 mark_done(state, sid, marker)  # legacy marker format; session unchanged
                 continue
             if quiet_skip(marker):
@@ -462,12 +503,23 @@ def main(argv=None):
             if not facts:
                 facts = clean_facts(heuristic(transcript), date)
             processed += 1
+            is_fallback = how.startswith("fallback")
             if not facts or facts.strip().upper() == "NONE":
                 mark_done(state, sid, marker)  # looked at, nothing durable; commit the marker
+                if is_fallback:
+                    note_fallback(sid, marker, retry, False, how)
+                elif sid in retry:
+                    retry.pop(sid, None)
+                    save_retry(retry)
                 continue
             if written + len(facts) > MAX_OUTPUT_BYTES:
                 mark_done(state, sid, marker)
                 break
+            if is_fallback and pending_retry and rec.get("written"):
+                # This marker already has its low-quality fallback block; count the
+                # retry attempt and wait for a run where the model works.
+                note_fallback(sid, marker, retry, False, how)
+                continue
             safe_title = clean_title(SECRET_RE.sub("[redacted]", topic or title or key))
             # Keyword-fallback output must announce itself in the journal, not just in
             # the log: a low-quality block that reads like a normal auto-summary
@@ -478,6 +530,11 @@ def main(argv=None):
             key_block = block.lstrip("\n")
             if key_block in seen:
                 mark_done(state, sid, marker)  # identical facts already delivered
+                if is_fallback:
+                    note_fallback(sid, marker, retry, True, how)
+                elif sid in retry:
+                    retry.pop(sid, None)
+                    save_retry(retry)
                 continue
             seen.add(key_block)
             with open(LOCK, "w") as lf:
@@ -490,6 +547,11 @@ def main(argv=None):
             mark_done(state, sid, marker)  # only after the block is on disk
             written += len(facts)
             log("%s %s %s (%d chars)" % (agent, key, how, len(facts)))
+            if is_fallback:
+                note_fallback(sid, marker, retry, True, how)
+            elif sid in retry:
+                retry.pop(sid, None)
+                save_retry(retry)
 
     if written:
         try:

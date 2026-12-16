@@ -92,7 +92,8 @@ wire its injection door:
 ### Install it instead (extra door, not the front door)
 
 ```sh
-pip install shmem
+# NOTE: not on PyPI yet — `pip install shmem` does NOT work. Install from source:
+git clone https://github.com/neilzhao-piee/shmem.git && cd shmem && pip install .
 SHMEM_ROOT=~/my-memory shmem search "where does the dashboard run"
 SHMEM_ROOT=~/my-memory shmem stats      # index size + stalled inbox deliveries
 SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio server, read-only by default

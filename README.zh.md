@@ -85,7 +85,8 @@ make install-units DIR=~/my-memory     # systemd user timer，本地 05:30 跑
 ### 也可以直接安装（多一扇门，不是正门）
 
 ```sh
-pip install shmem
+# 注意：尚未发布到 PyPI——`pip install shmem` 装不到。从源码装：
+git clone https://github.com/neilzhao-piee/shmem.git && cd shmem && pip install .
 SHMEM_ROOT=~/my-memory shmem search "dashboard 跑在哪台机器"
 SHMEM_ROOT=~/my-memory shmem stats      # 索引规模 + 滞留的 inbox 投递
 SHMEM_ROOT=~/my-memory shmem serve      # MCP stdio 服务，默认只读

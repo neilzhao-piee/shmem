@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -237,7 +238,44 @@ class GitbackTest(unittest.TestCase):
         st = gb.status(t)
         self.assertEqual(st["branch"], "main")
         self.assertEqual(st["dirty"], 1)
+        self.assertGreaterEqual(st["dirty_age"], 0)
         self.assertGreaterEqual(st["last_commit_age"], 0)
+
+    def test_health_git_dirty_age_not_quiet_night(self):
+        # The 2026-12-21 false alarm: nobody wrote the tree overnight, so the
+        # probe saw a FRESH dirty file minutes after a 7h-quiet night and said
+        # "refused". Dirty age — not last-commit silence — decides the verdict.
+        from shmem import health
+        t = self._tree()
+        old_commit = "@%d" % (int(time.time()) - 7 * 3600)
+        os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = old_commit
+        gb.init_backstore(t, self.hub)
+        for k in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+            os.environ.pop(k, None)
+        self.assertGreater(gb.status(t)["last_commit_age"], 6 * 3600)  # quiet night
+        # A write in the seconds between the agent and the next timer tick: OK.
+        (t / "journal" / "2026-12.md").write_text("## 2026-12-22\n\nfresh write.\n", encoding="utf-8")
+        lvl, _n, detail = health.check_git(str(t))
+        self.assertEqual(lvl, health.OK)
+        self.assertIn("await the next timer", detail)
+        # The same file untouched for 3h IS the refusal/dead-timer alarm.
+        p = t / "journal" / "2026-12.md"
+        aged = time.time() - 3 * 3600
+        os.utime(p, (aged, aged))
+        lvl, _n, detail = health.check_git(str(t))
+        self.assertEqual(lvl, health.WARN)
+        self.assertIn("refused", detail)
+
+    def test_dirty_age_deleted_file_falls_back_to_parent_dir(self):
+        t = self._tree()
+        gb.init_backstore(t, self.hub)
+        (t / "facts" / "gone.md").write_text("# gone\n", encoding="utf-8")
+        git(t, "add", "-A")
+        git(t, "commit", "-m", "add")
+        os.remove(t / "facts" / "gone.md")
+        st = gb.status(t)
+        self.assertEqual(st["dirty"], 1)
+        self.assertGreaterEqual(st["dirty_age"], 0)  # parent dir mtime records the deletion
 
     def test_health_check_git_states(self):
         from shmem import health

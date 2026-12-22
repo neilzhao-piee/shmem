@@ -3,6 +3,23 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.4] - 2026-12-22
+
+### Fixed
+- **`shmem health`'s git check no longer reads a quiet tree as a guard refusal.** The old
+  rule (`dirty > 0` AND `last commit > 6h` ⇒ refused) misfired whenever a tree simply had
+  no writers — overnight nobody edited, the timer correctly commits nothing for hours, and
+  a probe landing in the seconds between an agent's write and the next timer tick sees a
+  fresh dirty file. On the fleet host this fired every morning at 05:3x with
+  `dirty 1 | last commit 397 min ago` while the sync journal showed a clean all-night run.
+  The check now keys on **dirty age** — how long the dirty paths themselves have sat
+  untouched (`gitback.status()` gained `dirty_age`, with parent-dir mtime as the fallback
+  for deletions): a fresh dirty file is OK ("writes await the next timer tick"), a dirty
+  file untouched for over 2 hours is the real refused/guard-or-dead-timer alarm. The old
+  6h heuristic survives only as the fallback when dirty age is unmeasurable. Regression
+  test covers the quiet-night shape (7h-old commit + fresh write ⇒ OK) and the stuck
+  shape (3h-untouched dirty ⇒ WARN).
+
 ## [0.11.3] - 2026-12-15
 
 ### Fixed

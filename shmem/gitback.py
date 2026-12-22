@@ -380,6 +380,36 @@ def status_line(root):
             f"| last commit {st['last_commit_age']:,}s ago")
 
 
+def dirty_age(root, porcelain_lines):
+    """Seconds since the newest change among the dirty worktree paths.
+
+    This is the honest clock for "is the sync timer stuck?": `last_commit_age`
+    only tells you when the LAST write landed — a tree that nobody edited all
+    night is legitimately commit-silent. If a dirty file has sat untouched for
+    longer than a timer cycle, THAT is the refusal (or a dead timer). Returns
+    -1 when unmeasurable (e.g. every dirty path failed to stat)."""
+    newest = -1.0
+    for line in porcelain_lines:
+        # git() strips the whole stdout, which eats the leading status-space of
+        # a single-line output (" M x" -> "M x") — so slice from col 2 and
+        # strip, instead of trusting a fixed column.
+        path = line[2:].strip()
+        if " -> " in path:  # rename/copy: the worktree side is the new path
+            path = path.split(" -> ", 1)[1]
+        path = path.strip('"')
+        p = Path(root) / path
+        try:
+            m = p.stat().st_mtime
+        except OSError:
+            # deleted file (or quoted dir entry): the deletion itself touched the parent dir
+            try:
+                m = p.parent.stat().st_mtime
+            except OSError:
+                continue
+        newest = max(newest, m)
+    return int(time.time() - newest) if newest >= 0 else -1
+
+
 def status(root):
     """Small machine-readable snapshot for health checks and operators."""
     root = Path(root).expanduser().resolve()
@@ -395,8 +425,9 @@ def status(root):
     _rc, dirty = git(root, "status", "--porcelain")
     _rc, ts = git(root, "log", "-1", "--format=%ct")
     age = int(time.time() - int(ts)) if ts.isdigit() else -1
+    lines = dirty.splitlines()
     return {"branch": b, "ahead": ahead, "behind": behind,
-            "dirty": len(dirty.splitlines()), "last_commit_age": age}
+            "dirty": len(lines), "dirty_age": dirty_age(root, lines), "last_commit_age": age}
 
 
 HELP = """\

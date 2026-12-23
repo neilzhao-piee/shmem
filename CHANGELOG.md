@@ -3,6 +3,26 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.5] - 2026-12-23
+
+### Fixed
+- **The summarizer no longer starves recent sessions behind the backlog.** `dsh_sessions()`
+  yielded in glob (session-UUID) order while the per-run cap treated that order as a
+  queue. On the fleet host 470/942 session files had never even been looked at, and the
+  journal — and every injected "recent activity" block built from it — stayed pinned to
+  sessions days or weeks old while the agents worked daily. That reads to the user as
+  "the agent has forgotten recent memory". dsh sessions are now yielded
+  **newest-activity-first**, matching what `hermes_sessions()` already did.
+- **Sources share the cap.** The main loop drained dsh completely before touching
+  hermes, so a long dsh queue alone could consume every slot; the two sources now
+  interleave round-robin. A source that throws at enumeration time is logged and
+  skipped instead of aborting the run.
+
+### Changed
+- `MAX_SESSIONS_PER_RUN` and `MAX_OUTPUT_BYTES` are overridable via
+  `SHMEM_MAX_SESSIONS_PER_RUN` / `SHMEM_MAX_OUTPUT_BYTES` (defaults unchanged: 12 / 4000).
+  The fleet unit raises them to 40 / 16000 so a whole day of sessions fits one run.
+
 ## [0.11.4] - 2026-12-22
 
 ### Fixed

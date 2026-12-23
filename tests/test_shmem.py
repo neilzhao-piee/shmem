@@ -225,6 +225,32 @@ class ShmemTest(unittest.TestCase):
         self.assertTrue(rows, "adapter should yield the session")
         self.assertRegex(rows[0][1], r"^1700000000:\d+$")  # quiet-guardable marker
 
+    def test_dsh_sessions_yield_newest_activity_first(self):
+        # Regression (0.11.5): the adapter yielded in glob (session-UUID) order
+        # while the per-run cap treated that order as a queue. With a backlog the
+        # recent sessions starved, and the journal plus every injected digest
+        # stayed pinned to weeks-old sessions.
+        root = Path(self.tmp.name) / "sess"
+        for sid, ts in (("aaa-session", 1700000000), ("zzz-session", 1800000000)):
+            d = root / "u" / sid
+            d.mkdir(parents=True)
+            rec = json.dumps({"type": "user/message", "time": ts * 1000,
+                              "data": {"content": [{"type": "text",
+                                                    "text": "决定 部署到端口 8080 " + sid}]}})
+            r = subprocess.run(["zstd", "-q"], input=(rec + "\n").encode(),
+                               capture_output=True, check=True)
+            (d / "session.v4.jsonl.zstd").write_bytes(r.stdout)
+        old = os.environ.get("DSH_SESSIONS_GLOB")
+        os.environ["DSH_SESSIONS_GLOB"] = str(root / "*" / "*" / "session.v4.jsonl.zstd")
+        try:
+            rows = list(summ.dsh_sessions())
+        finally:
+            if old is None:
+                del os.environ["DSH_SESSIONS_GLOB"]
+            else:
+                os.environ["DSH_SESSIONS_GLOB"] = old
+        self.assertEqual([r[0] for r in rows], ["zzz-session", "aaa-session"])
+
     def test_dedup_identical_block(self):
         journal = shmem.SM / "journal" / "2026-10.md"
         journal.parent.mkdir(parents=True, exist_ok=True)

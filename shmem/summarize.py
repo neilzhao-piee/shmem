@@ -53,10 +53,10 @@ MODEL_KEY = os.environ.get("SUMMARIZE_MODEL_KEY", "")
 MODEL_TIMEOUT = int(os.environ.get("SUMMARIZE_MODEL_TIMEOUT", "120"))
 MAX_TOKENS = int(os.environ.get("SUMMARIZE_MAX_TOKENS", "4000"))
 
-MAX_SESSIONS_PER_RUN = 12
+MAX_SESSIONS_PER_RUN = int(os.environ.get("SHMEM_MAX_SESSIONS_PER_RUN", "12"))
 MAX_FALLBACK_RETRIES = int(os.environ.get("SUMMARIZE_FALLBACK_RETRIES", "3"))
 MAX_TRANSCRIPT_CHARS = 3500
-MAX_OUTPUT_BYTES = 4000
+MAX_OUTPUT_BYTES = int(os.environ.get("SHMEM_MAX_OUTPUT_BYTES", "4000"))
 MIN_CONTENT_CHARS = 300
 QUIET_SECONDS = int(os.environ.get("SHMEM_QUIET_SECONDS", "600"))
 
@@ -240,9 +240,17 @@ def read_jsonl_zstd(path):
 
 
 def dsh_sessions():
-    """Adapter: DSH agent session files (JSONL, zstd-compressed)."""
+    """Adapter: DSH agent session files (JSONL, zstd-compressed).
+
+    Yielded NEWEST-activity first. The queue is capped per run, and plain glob
+    order (session UUIDs) lets an old backlog starve the recent sessions — the
+    journal and every injected digest then lag days behind what the fleet just
+    did, which reads to the user as "the agent has forgotten recent memory".
+    hermes_sessions already orders this way; dsh now matches it.
+    """
     pattern = os.path.expanduser(os.environ.get(
         "DSH_SESSIONS_GLOB", "~/.dsh/sessions/*/*/session.v4.jsonl.zstd"))
+    items = []
     for path in sorted(glob.glob(pattern)):
         raw = read_jsonl_zstd(path)
         if not raw:
@@ -276,7 +284,10 @@ def dsh_sessions():
                     lines.append("assistant: %s" % txt[:300])
         if lines:
             date = datetime.fromtimestamp(last_time / 1000.0, TZ).strftime("%Y-%m-%d")
-            yield os.path.basename(os.path.dirname(path)), marker, first_user, "\n".join(lines), date
+            items.append((last_time, os.path.basename(os.path.dirname(path)),
+                          marker, first_user, "\n".join(lines), date))
+    for _, key, marker, title, transcript, date in sorted(items, key=lambda t: -t[0]):
+        yield key, marker, title, transcript, date
 
 
 def hermes_sessions():
@@ -474,10 +485,24 @@ def main(argv=None):
         if warn:
             log(warn)
 
-    for agent, gen in ((name, fn) for name, fn in SOURCES):
-        for key, marker, title, transcript, date in gen():
+    # Round-robin the sources instead of draining dsh first: under a per-run cap
+    # a dsh backlog alone would eat every slot and starve hermes entirely.
+    queues = []
+    for name, fn in SOURCES:
+        try:
+            queues.append((name, list(fn())))
+        except Exception as exc:  # one broken source must not stop the other
+            log("%s sessions: %s" % (name, fail_reason(exc)))
+    output_full = False
+    for idx in range(max([len(q) for _, q in queues] or [0])):
+        if output_full:
+            break
+        for agent, items in queues:
+            if idx >= len(items):
+                continue
             if processed >= MAX_SESSIONS_PER_RUN:
                 break
+            key, marker, title, transcript, date = items[idx]
             sid = "%s:%s" % (agent, key)
             rec = retry.get(sid)
             pending_retry = isinstance(rec, dict) and rec.get("marker") == marker
@@ -514,6 +539,7 @@ def main(argv=None):
                 continue
             if written + len(facts) > MAX_OUTPUT_BYTES:
                 mark_done(state, sid, marker)
+                output_full = True
                 break
             if is_fallback and pending_retry and rec.get("written"):
                 # This marker already has its low-quality fallback block; count the

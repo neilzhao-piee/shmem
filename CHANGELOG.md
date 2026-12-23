@@ -17,6 +17,12 @@ itself evolves only through explicit `PROTOCOL.md` revisions.
   hermes, so a long dsh queue alone could consume every slot; the two sources now
   interleave round-robin. A source that throws at enumeration time is logged and
   skipped instead of aborting the run.
+- **`make-digest.sh` and `update-agents-block.sh` now pick the newest blocks by the
+  date in their header, not by append position.** With the queue newest-first, the
+  LAST blocks a run appends are its OLDEST sessions — tail-N of file order dropped
+  the fresh blocks entirely and led the injected "recent activity" with the run's
+  stalest leftovers. (Same root perception, second layer: the journal was right,
+  the display layer read it backwards.)
 
 ### Changed
 - `MAX_SESSIONS_PER_RUN` and `MAX_OUTPUT_BYTES` are overridable via

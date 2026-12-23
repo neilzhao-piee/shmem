@@ -759,6 +759,28 @@ class ShmemTest(unittest.TestCase):
         reply = json.loads(r.stdout.splitlines()[0])
         self.assertEqual(reply["result"]["serverInfo"]["version"], shmem.__version__)
 
+    def test_make_digest_selects_by_block_date_not_append_order(self):
+        # 0.11.5 drained the summarize queue newest-session-first — so the LAST
+        # blocks a run appends are that run's OLDEST sessions. Digest selection
+        # keyed on append position (tail-N) then dropped the newest block entirely
+        # and led with the stalest. Selection must key on the DATE IN THE HEADER.
+        jr = shmem.SM / "journal"
+        jr.mkdir(parents=True)
+        (shmem.SM / "INDEX.md").write_text("# Index\n\nentry page\n", encoding="utf-8")
+        dates = ["2026-12-20", "2026-12-19", "2026-12-18", "2026-12-17", "2026-12-16", "2026-12-01"]
+        body = "".join("### auto-summary · %s · dsh · s%d\n- fact S%d %s\n" % (d, i, i, "FRESH" if d == "2026-12-20" else ("STALE" if d == "2026-12-01" else "mid%d" % i))
+                       for i, d in enumerate(dates))
+        (jr / "2026-12.md").write_text("# Journal — 2026-12\n" + body, encoding="utf-8")
+        env = dict(os.environ, SHMEM_ROOT=str(shmem.SM), SHMEM_TZ="UTC")
+        r = subprocess.run(["bash", str(ROOT / "tools" / "make-digest.sh")],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        digest = (shmem.SM / "DIGEST.md").read_text(encoding="utf-8")
+        act = digest.split("## Recent activity", 1)[-1]
+        self.assertIn("fact S0 FRESH", act)      # newest date, even though appended FIRST
+        self.assertNotIn("fact S5 STALE", act)   # oldest date, even though appended LAST
+        self.assertLess(act.index("FRESH"), act.index("mid1"))  # emitted newest-first
+
     def test_make_digest_caps_and_prefers_newest(self):
         jr = shmem.SM / "journal"
         jr.mkdir(parents=True)

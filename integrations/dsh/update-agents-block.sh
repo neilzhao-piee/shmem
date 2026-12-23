@@ -51,12 +51,32 @@ while IFS= read -r f; do
 done < <(printf '%s\n' "$journals" | sort -r)
 recent=$(awk '
   { lines[NR] = $0 }
-  /^### auto-summary/ { hdr[NR] = 1 }
+  /^### auto-summary/ {
+    hdr[++c] = NR
+    d[NR] = "0000-00-00"
+    for (i = 1; i <= NF; i++) if ($i ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) { d[NR] = $i; break }
+  }
   END {
-    c = 0
-    for (i = NR; i >= 1 && c < 3; i--) if (hdr[i]) order[++c] = i
-    for (j = c; j >= 1; j--) {
-      i = order[j]
+    # Pick the newest 3 BY THE DATE IN THE HEADER, not by append position: the
+    # summarize queue drains newest-session-first (0.11.5), so the LAST blocks a
+    # run appends are that run OLDEST sessions.
+    n = 0
+    for (r = 1; r <= c; r++) {
+      if (n < 3) { sel[++n] = hdr[r] }
+      else {
+        w = 1
+        for (s = 2; s <= n; s++)
+          if (d[sel[s]] < d[sel[w]] || (d[sel[s]] == d[sel[w]] && sel[s] < sel[w])) w = s
+        cur = hdr[r]
+        if (d[cur] > d[sel[w]] || (d[cur] == d[sel[w]] && cur > sel[w])) sel[w] = cur
+      }
+    }
+    for (s = 1; s <= n; s++) {          # emit newest first
+      for (t = s + 1; t <= n; t++) {
+        a = sel[s]; b = sel[t]
+        if (d[b] > d[a] || (d[b] == d[a] && b > a)) { sel[s] = b; sel[t] = a }
+      }
+      i = sel[s]
       print lines[i]
       for (k = i + 1; k <= NR; k++) if (lines[k] != "") { print lines[k]; break }
     }

@@ -48,21 +48,37 @@ sec_hdr=$(mktemp); sec_head=$(mktemp); sec_act=$(mktemp); sec_snap=$(mktemp)
 } > "$sec_head" 2>/dev/null
 {
   echo "## Recent activity (auto-summary, newest first)"
-  # Newest journal file first, 5 blocks total across files — the old loop took 5 per
-  # file, so a previous month could crowd out the newest activity.
-  need=5
-  for f in $(ls -1 journal/*.md 2>/dev/null | sort -r); do
-    [ "$need" -gt 0 ] || break
-    total=$(grep -c '^### auto-summary' "$f" || true)
-    [ "$total" -gt 0 ] || continue
-    take=$(( total < need ? total : need ))
-    awk -v k="$take" '
-      /^#/ { cur = ($0 ~ /^### auto-summary/) ? ++n : 0 }
-      cur { b[cur] = (cur in b ? b[cur] "\n" : "") $0 }
-      END { s = (n > k) ? n - k + 1 : 1; for (i = s; i <= n; i++) print b[i] }
-    ' "$f"
-    need=$(( need - take ))
+  # Select the newest blocks BY THE DATE IN THEIR HEADER, not by append position.
+  # Since 0.11.5 the summarize queue drains newest-session-first, so the LAST
+  # blocks a run appends are that run's OLDEST sessions — tail-N of file order
+  # would then systematically show the stalest blocks while the fresh ones sit
+  # mid-file. Collect every block from every monthly file as one sortable line
+  # (date, file order, seq), sort, and emit the newest 5.
+  acc=$(mktemp)
+  fidx=0
+  for f in $(ls -1 journal/*.md 2>/dev/null | sort); do
+    fidx=$(( fidx + 1 ))
+    awk -v F="$fidx" '
+      function flush() {
+        if (blk != "") { q++; printf "%s %02d%05d %s\n", d, F, q, blk >> OUT }
+        blk = ""
+      }
+      /^### auto-summary/ {
+        flush()
+        d = "0000-00-00"
+        for (i = 1; i <= NF; i++) if ($i ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) d = $i
+        blk = $0
+        next
+      }
+      /^#/ { flush(); next }
+      blk != "" && NF { blk = blk "\034" $0 }
+      END { flush() }
+    ' OUT="$acc" "$f"
   done
+  sort -r "$acc" | head -n 5 | awk '
+    { blk = $0; sub(/^[^ ]+ [^ ]+ /, "", blk); gsub("\034", "\n", blk); print blk }
+  '
+  rm -f "$acc"
 } > "$sec_act" 2>/dev/null
 {
   echo "## Private memory snapshots (most recent)"

@@ -137,7 +137,7 @@ if [ -n "$MIRROR" ] && [ -e "$MIRROR" ] && ! grep -qE '^[[:space:]]*shmem-mirror
     echo "$MMARK_BEGIN"
     echo "## 共享记忆（协议镜像，由 shmem update-agents-block.sh 自动维护）"
     echo
-    echo "> user-global \`~/.dsh/AGENTS.md\` 的注入回归未修（票 .scratch/dsh-user-global-agents-injection/），本节是其镜像；修复后删除本节即可（或在本文件单独一行写 shmem-mirror: disabled 停止维护）。"
+    echo "> user-global \`~/.dsh/AGENTS.md\` 注入回归已由 2026-12-08 DSH 升级修复（票 .scratch/dsh-user-global-agents-injection/ 已复验）；本节按用户决定保留作双保险（要停维护：在本文件单独一行写 shmem-mirror: disabled）。"
     echo
     echo '- 入口 `/root/shared-memory/INDEX.md`（`facts/`=当前事实、`journal/`=事件、`inbox/`=消息；`MEMORY.md` 只是存根，别再写它）。开始实质性任务前先读 `INDEX.md`，再按需读对应主题文件（`facts/` 已按主题拆分：fleet=机器索引表+指针、`machines/`=一机一文件、infra / network / models / imagegen / services / crm / agents / spoke…）。查某台机器 → 直接读 `facts/machines/<机器>.md` 或检索，别在 fleet.md 里找详情。'
     echo '- 快速了解近况读 `/root/shared-memory/DIGEST.md`（每日 ~05:30-05:40 AWST 随 summarizer 再生；其第 2 行是流水线健康行，出现 WARN/FAIL 先告知用户再决定是否继续依赖摘要）。'
@@ -145,7 +145,7 @@ if [ -n "$MIRROR" ] && [ -e "$MIRROR" ] && ! grep -qE '^[[:space:]]*shmem-mirror
     echo '- 用了某条检索结果后随手记一笔：`SHMEM_ROOT=/root/shared-memory python3 /root/shared-memory/tools/memory-search.py --feedback <结果里的 ref> useful|useless --agent <你的名字>`；隔段时间 `…--ledger` 看召回值不值（有用率长期 <0.6 就该调小注入）。'
     echo '- 三条写入通道：事实变了→原地改 `facts/<主题>.md`；今天发生了什么→`flock -x /root/shared-memory/.lock` 后追加 `journal/<YYYY-MM>.md`；要通知 hermes→写 `inbox/TO-hermes.md`（≤20 行，结论+指针+要它做什么）。'
     echo '- 只写持久事实，带日期和来源（提交号/路径/脚本）；过时内容直接改或删；**密钥/密码绝不入共享记忆**，只写位置。'
-    echo '- hermes 私有记忆（`/root/.hermes/memories/`）是冻结注入，共享文件不会自动进它上下文。更多规则在 `~/.dsh/AGENTS.md`（当前注入回归中，需主动读）。'
+    echo '- hermes 私有记忆（`/root/.hermes/memories/`）是冻结注入，共享文件不会自动进它上下文。更多规则在 `~/.dsh/AGENTS.md`（user 全局，每会话自动注入）。'
     echo
     echo "### 近况（auto，$(date '+%F %H:%M %Z')）"
     printf '%s\n' "${recent:-(no auto-summary yet)}"

@@ -781,6 +781,42 @@ class ShmemTest(unittest.TestCase):
         self.assertNotIn("fact S5 STALE", act)   # oldest date, even though appended LAST
         self.assertLess(act.index("FRESH"), act.index("mid1"))  # emitted newest-first
 
+    def test_fact_family_cap_blocks_paraphrase_swarm(self):
+        # seen_facts catches EXACT repeats; batch prompts generate PARAPHRASED
+        # regurgitation ("The DVR image-history format is stable-v2" and friends).
+        # Once >=5 near-identical family lines are journalled, further members of
+        # the family are capped and logged instead of written.
+        old = (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT,
+               summ.MODEL, summ.SOURCES, summ.ask_model)
+        try:
+            jr = shmem.SM / "journal"
+            jr.mkdir(parents=True, exist_ok=True)
+            journal = jr / ("%s.md" % __import__("datetime").datetime.now(summ.TZ).strftime("%Y-%m"))
+            base = "站点状态页固定部署在 status.example.com，健康检查脚本每小时跑一次确认可达性"
+            journal.write_text("".join(
+                "### auto-summary · 2026-12-%02d · dsh · s%d\n- %s，第 %d 轮通过\n"
+                % (1 + i, i, base, i) for i in range(5)), encoding="utf-8")
+            summ.ROOT = str(shmem.SM)
+            summ.STATE = str(shmem.SM / ".state.json")
+            summ.RETRY = str(shmem.SM / ".summarize-retry.json")
+            summ.LOG = str(shmem.SM / ".log")
+            summ.ENDPOINT, summ.MODEL = "http://x.invalid/v1/chat/completions", "m"
+            transcript = "\n".join("决定 部署到 /srv/app 端口 8080 commit abc%03d" % i
+                                   for i in range(30))
+            def fake_model(_t, _d):
+                return ("batch\n- %s，本周补检一次也过\n"
+                        "- 决定 新建 /srv/audit-check.sh 端口 9100 部署完成" % base)
+            summ.ask_model = fake_model
+            summ.SOURCES = (("dsh", lambda: iter([("s1", "m1", "t1", transcript, "2026-12-24")])),)
+            summ.main([])
+            text = journal.read_text(encoding="utf-8")
+            self.assertEqual(text.count("站点状态页"), 5)   # family member: capped, not 6th
+            self.assertIn("audit-check.sh", text)          # unrelated new fact: written
+            self.assertIn("family-capped", (shmem.SM / ".log").read_text(encoding="utf-8"))
+        finally:
+            (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT,
+             summ.MODEL, summ.SOURCES, summ.ask_model) = old
+
     def test_fact_already_in_journal_is_not_written_again(self):
         # Batch subagents share their prompt boilerplate; each re-reported the same
         # "fact" as its own block (24 near-identical blocks from one translation

@@ -57,6 +57,7 @@ MAX_SESSIONS_PER_RUN = int(os.environ.get("SHMEM_MAX_SESSIONS_PER_RUN", "12"))
 MAX_FALLBACK_RETRIES = int(os.environ.get("SUMMARIZE_FALLBACK_RETRIES", "3"))
 MAX_TRANSCRIPT_CHARS = 3500
 MAX_OUTPUT_BYTES = int(os.environ.get("SHMEM_MAX_OUTPUT_BYTES", "4000"))
+FACT_FAMILY_MAX = int(os.environ.get("SHMEM_FACT_FAMILY_MAX", "5"))
 MIN_CONTENT_CHARS = 300
 QUIET_SECONDS = int(os.environ.get("SHMEM_QUIET_SECONDS", "600"))
 
@@ -77,6 +78,15 @@ CHATTER_RE = re.compile(
     r"|\b(?:delivered|sent|acknowledged|reported)\b.{0,40}\b(?:agent|parent|user|thread)\b"
     r"|\bno further action\b|\bawaiting (?:your |the )?(?:reply|input|confirmation)\b",
     re.I)
+
+
+# Family key for near-duplicate detection: normalize to alphanumerics (latin + CJK),
+# collapse runs to one space, take a fixed prefix. Paraphrases of the same
+# boilerplate ("The DVR image-history format is stable-v2" / "…格式为 stable-v2…")
+# land on one key even though seen_facts' exact-match dedup misses them.
+def fkey(line):
+    s = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", line.lower()).strip()
+    return s[:48]
 
 
 def fact_ok(line):
@@ -493,12 +503,14 @@ def main(argv=None):
     def fnorm(line):
         return re.sub(r"\s+", " ", line.lstrip("- ").strip().casefold())
     seen_facts = set()
+    fam = {}
     for path in glob.glob(os.path.join(os.path.dirname(journal), "*.md")):
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     if line.startswith("- "):
                         seen_facts.add(fnorm(line))
+                        fam[fkey(line)] = fam.get(fkey(line), 0) + 1
         except Exception:
             pass
     processed = written = 0
@@ -552,7 +564,17 @@ def main(argv=None):
             if not facts:
                 facts = clean_facts(heuristic(transcript), date)
             if facts:
-                facts = "\n".join(l for l in facts.splitlines() if fnorm(l) not in seen_facts)
+                keep = []
+                for l in facts.splitlines():
+                    if fnorm(l) in seen_facts:
+                        continue
+                    k = fkey(l)
+                    if fam.get(k, 0) >= FACT_FAMILY_MAX:
+                        log("%s: family-capped fact (%d near-identical already journalled): %s"
+                            % (sid, fam[k], l[:70]))
+                        continue
+                    keep.append(l)
+                facts = "\n".join(keep)
             processed += 1
             is_fallback = how.startswith("fallback")
             if not facts or facts.strip().upper() == "NONE":
@@ -599,6 +621,8 @@ def main(argv=None):
             mark_done(state, sid, marker)  # only after the block is on disk
             for line in facts.splitlines():
                 seen_facts.add(fnorm(line))
+                k = fkey(line)
+                fam[k] = fam.get(k, 0) + 1
             written += len(facts)
             log("%s %s %s (%d chars)" % (agent, key, how, len(facts)))
             if is_fallback:

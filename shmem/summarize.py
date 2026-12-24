@@ -87,6 +87,8 @@ def fact_ok(line):
     body = BULLET_RE.sub("", line).strip()
     if len(body) < 12:
         return False  # too short to carry a date/source, the hallmark of chatter
+    if PARAPHRASE_RE.search(body):
+        return False  # model-paraphrased harness banner (see NOISE_PREFIX DVR entries)
     return not (is_noise(body) or ECHO_RE.search(body) or SHELL_RE.match(body) or CHATTER_RE.search(body))
 
 
@@ -205,7 +207,13 @@ NOISE_PREFIX = (
     "<system-reminder>", "current runtime context", "time sampled", "instructions from:",
     "this is an automatically generated checkpoint", "you are an ai agent powered by",
     "the following workspace instructions", "the working directory changed",
+    # DSH vision-replay ("DVR") banner: injected as a pseudo user message into EVERY
+    # session. The summariser model reported it as durable fact #1 — 141 identical
+    # junk bullets entered one month's journal. Filter at transcript AND fact gate.
+    "dvr image-history format", "[dvr image-history format",
 )
+
+PARAPHRASE_RE = re.compile(r"DVR.{0,30}(?:format|格式).{0,12}stable-v\d+", re.I)
 
 
 def is_noise(text):

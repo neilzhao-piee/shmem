@@ -781,6 +781,20 @@ class ShmemTest(unittest.TestCase):
         self.assertNotIn("fact S5 STALE", act)   # oldest date, even though appended LAST
         self.assertLess(act.index("FRESH"), act.index("mid1"))  # emitted newest-first
 
+    def test_dvr_banner_filtered_from_transcript_and_facts(self):
+        # DSH vision-replay injects "[DVR image-history format: stable-v2]" into
+        # EVERY session as a pseudo user message. It ended up reported as durable
+        # fact #1 in 141 journal blocks in one month (2026-12), crowding the
+        # injected digest with identical junk lines.
+        self.assertTrue(summ.is_noise("[DVR image-history format: stable-v2]"))
+        self.assertTrue(summ.is_noise("DVR image-history format is stable-v2"))
+        facts = summ.clean_facts(
+            "- The DVR image-history format is stable-v2.\n"
+            "- DVR 图像历史格式为 stable-v2。\n"
+            "- 决定 现网保持 Radiance v2.12.0，端口 8080\n", "2026-12-23")
+        self.assertNotIn("DVR", facts)
+        self.assertIn("Radiance", facts)
+
     def test_make_digest_caps_and_prefers_newest(self):
         jr = shmem.SM / "journal"
         jr.mkdir(parents=True)

@@ -3,6 +3,19 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.6] - 2026-12-24
+
+### Fixed
+- **Harness banners injected as pseudo user messages no longer pollute summaries.**
+  DSH's vision-replay ("DVR") banner — `[DVR image-history format: stable-v2]` — is
+  present in EVERY DSH session transcript, and the summariser model happily reported
+  it as durable fact #1: 141 identical junk bullets in one month's journal, with the
+  injected digest top-3 dominated by near-empty blocks. The banner is now filtered as
+  noise at transcript assembly (both adapters), and the fact gate rejects
+  model-paraphrased versions of it in any language ("…格式为 stable-v2…"). Existing
+  polluted lines were surgically removed from the fleet journal (blocks left empty
+  after the removal were dropped).
+
 ## [0.11.5] - 2026-12-23
 
 ### Fixed

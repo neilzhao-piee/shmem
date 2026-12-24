@@ -3,6 +3,36 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.8] - 2026-12-24
+
+The "as few memory-system failures as possible" release: every layer of the
+2026-12 failure set got a countermeasure that runs unattended.
+
+### Added
+- **`.githooks/pre-commit` runs `make test`.** Both 0.11.5 and 0.11.6 were
+  committed while their suites were RED (a `make test | grep ... && git commit`
+  chain hides the test exit code). Set with `git config core.hooksPath .githooks`.
+- **Fact family cap in the summariser** (`SHMEM_FACT_FAMILY_MAX`, default 5):
+  seen_facts catches exact repeats; batch prompts generate PARAPHRASED
+  regurgitation (the DVR banner in several languages). Once >=5 near-identical
+  family lines (normalized 48-char prefix, latin+CJK) are journalled, further
+  members are capped and logged.
+- **Path-grounding audit** (`shmem/audit.py`, `tools/path-audit.py`): every
+  absolute path claimed in journal/facts is checked against the disk; report
+  written to `.audit/`, advisory only (never rewrites memory). Motivation: the
+  2026-12 translation batch claimed 20 target files, 16 never existed.
+- **Summariser canary** (`tools/canary.py`): a fixed synthetic transcript with
+  known bait (harness banner, shell echo, chatter) and known facts goes through
+  the real fact gate (and optionally the real model). The DVR-banner-as-fact
+  class of regression is caught the day it appears, not after 141 polluted
+  journal lines.
+- **health.py grew six end-to-end checks**: recency of newest auto-summary
+  (>2d WARN, >4d FAIL — the queue-starvation class), backlog shape (unexamined
+  sessions inside 48h > 2 run-caps), DSH AGENTS.md injection freshness, digest
+  purity (a fact line repeated across newest blocks = boilerplate is back),
+  path audit freshness/count, canary freshness/result. DIGEST's health line and
+  every agent reading the injected block now see content-level breakage too.
+
 ## [0.11.7] - 2026-12-24
 
 ### Fixed

@@ -80,6 +80,11 @@ CHATTER_RE = re.compile(
     re.I)
 
 
+def fnorm(line):
+    """Normalized exact-match key for cross-block fact dedup."""
+    return re.sub(r"\s+", " ", line.lstrip("- ").strip().casefold())
+
+
 # Family key for near-duplicate detection: normalize to alphanumerics (latin + CJK),
 # collapse runs to one space, take a fixed prefix. Paraphrases of the same
 # boilerplate ("The DVR image-history format is stable-v2" / "…格式为 stable-v2…")
@@ -500,8 +505,6 @@ def main(argv=None):
     # translation batch wrote 24 near-identical blocks in 2026-12. Seed with every
     # fact line any journal already carries: a block whose facts are all known
     # writes nothing, and new facts are counted once per run.
-    def fnorm(line):
-        return re.sub(r"\s+", " ", line.lstrip("- ").strip().casefold())
     seen_facts = set()
     fam = {}
     for path in glob.glob(os.path.join(os.path.dirname(journal), "*.md")):

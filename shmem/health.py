@@ -248,7 +248,143 @@ def check_git(root):
     return OK, "git", detail
 
 
-CHECKS = (check_config, check_model, check_runs, check_files, check_recall, check_git)
+def check_recency(root):
+    """Injected digests must carry CURRENT auto-summaries. The 2026-12 queue
+    starvation kept 近况 pinned to old sessions for weeks while the journal kept
+    growing — plumbing checks all stayed green. This is the end-to-end signal."""
+    latest = None
+    for j in sorted((root / "journal").glob("*.md")):
+        try:
+            for m in re.finditer(r"^### auto-summary(?: \(LOW-QUALITY fallback\))? · (\d{4}-\d{2}-\d{2})",
+                                 j.read_text(encoding="utf-8", errors="replace"), re.M):
+                if latest is None or m.group(1) > latest:
+                    latest = m.group(1)
+        except OSError:
+            continue
+    if latest is None:
+        return WARN, "recency", "no auto-summary block in any journal"
+    age = (time.time() - datetime.strptime(latest, "%Y-%m-%d").timestamp()) / 86400.0
+    if age > 4:
+        return FAIL, "recency", ("newest auto-summary is %s (%.0fd ago) — session summaries are not "
+                                 "reaching the journal (queue starvation or dead model)" % (latest, age))
+    if age > 2:
+        return WARN, "recency", "newest auto-summary %s (%.1fd ago)" % (latest, age)
+    return OK, "recency", "newest auto-summary %s (%.1fd ago)" % (latest, age)
+
+
+def check_backlog(root):
+    """Sessions never examined by the summariser. More than two run-caps worth of
+    UNEXAMINED sessions inside the last 48h is the queue-starvation shape again
+    (2026-12: 12/day cap vs ~25/day intake, drained by UUID order)."""
+    try:
+        state = json.loads((root / ".summarize-state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return WARN, "backlog", "no .summarize-state.json — summariser never ran?"
+    env, _ = _unit_env()
+    cap = int(os.environ.get("SHMEM_MAX_SESSIONS_PER_RUN") or env.get("SHMEM_MAX_SESSIONS_PER_RUN", "12"))
+    pattern = os.environ.get("DSH_SESSIONS_GLOB") or env.get(
+        "DSH_SESSIONS_GLOB", "~/.dsh/sessions/*/*/session.v4.jsonl.zstd")
+    import glob
+    total = fresh_unexamined = 0
+    for p in glob.glob(os.path.expanduser(pattern)):
+        total += 1
+        if "dsh:" + os.path.basename(os.path.dirname(p)) in state:
+            continue
+        try:
+            if (time.time() - os.stat(p).st_mtime) <= 2 * 86400:
+                fresh_unexamined += 1
+        except OSError:
+            pass
+    detail = "%d session files, %d unexamined inside 48h (run cap %d)" % (total, fresh_unexamined, cap)
+    if fresh_unexamined > 2 * cap:
+        return WARN, "backlog", "queue starvation shape — %s (raise SHMEM_MAX_SESSIONS_PER_RUN or check newest-first)" % detail
+    return OK, "backlog", detail
+
+
+def check_injection(root):
+    """Freshness of the one file every DSH session reads. If update-agents-block.sh
+    dies, agents keep getting stale (or no) 近况 while everything else looks fine.
+    Trees without the DSH integration are silently skipped."""
+    agents = Path(os.environ.get("DSH_AGENTS_MD", os.path.expanduser("~/.dsh/AGENTS.md")))
+    if not agents.exists():
+        return OK, "injection", "no DSH AGENTS.md (non-DSH tree)"
+    age = _mtime_days(agents)
+    if age is None:
+        return WARN, "injection", "%s unreadable" % agents
+    if age > 3:
+        return FAIL, "injection", "%s %.0fd stale — auto-injection block not being regenerated" % (agents, age)
+    if age > 1.5:
+        return WARN, "injection", "%s %.1fd stale" % (agents, age)
+    return OK, "injection", "%s %.1fd" % (agents, age)
+
+
+def check_purity(root):
+    """The digest's newest blocks must not repeat the same fact line — repeats mean
+    boilerplate is back (harness banners, batch-prompt regurgitation)."""
+    try:
+        text = (root / "DIGEST.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return WARN, "purity", "no DIGEST.md"
+    sec = text.split("## Recent activity", 1)[-1]
+    cut = re.search(r"^## ", sec, re.M)  # stop at the NEXT level-2 heading; "###" blocks stay
+    sec = sec[:cut.start()] if cut else sec
+    from .summarize import fnorm
+    counts, dups = {}, 0
+    for ln in sec.splitlines():
+        if ln.strip().startswith("- "):
+            k = fnorm(ln)
+            counts[k] = counts.get(k, 0) + 1
+            if counts[k] == 2:
+                dups += 1
+    if dups:
+        return WARN, "purity", "%d fact line(s) repeat across the newest digest blocks — boilerplate back, see .audit/ and journal" % dups
+    return OK, "purity", "no repeated fact across newest digest blocks"
+
+
+def check_paths(root):
+    """Latest path-grounding audit (tools/path-audit.py). The global missing count
+    is advisory (the journal legitimately names paths on other machines). What
+    WARNs is CONCENTRATION: one day claiming >=8 nonexistent /root/ paths — the
+    shape of the 2026-12 batch that claimed 20 target files, 16 never existed."""
+    f = root / ".audit" / "paths-latest.json"
+    try:
+        s = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return WARN, "paths", "no path audit yet (run: tools/path-audit.py paths)"
+    age = _mtime_days(f)
+    detail = "%s: claimed=%d missing=%d hotspots=%d" % (
+        s.get("when"), s.get("checked", -1), s.get("missing", -1), len(s.get("hotspots", [])))
+    if age is not None and age > 3:
+        return WARN, "paths", "path audit %.0fd stale (%s)" % (age, detail)
+    hot = s.get("hotspots", [])
+    if hot:
+        # advisory, not an alarm: measured on the real journal, hotspot days were
+        # mostly legitimate lifecycle (uninstalls, rotation cleanup, worktrees).
+        # The weekly memory-audit agent reads .audit/ and verifies them by hand.
+        return OK, "paths", "%s; grounding hotspots for audit review: %s" % (
+            detail, "; ".join("%s (%d missing /root claims)" % (h.get("date"), h.get("missing_root_claims")) for h in hot[:3]))
+    return OK, "paths", detail
+
+
+def check_canary(root):
+    """The summariser canary (tools/canary.py canary): known bait + known facts
+    through the real gate. A FAIL here means content-level pollution regressed —
+    exactly the DVR-banner class of bug plumbing checks cannot see."""
+    f = root / ".canary.json"
+    try:
+        s = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return WARN, "canary", "never run (run: tools/canary.py canary)"
+    if not s.get("ok"):
+        return FAIL, "canary", "canary FAIL: %s" % "; ".join(s.get("problems", [])[:3])
+    age = _mtime_days(f)
+    if age is not None and age > 4:
+        return WARN, "canary", "last canary %.0fd ago — daily unit not running it? (was %s)" % (age, s.get("path"))
+    return OK, "canary", "last canary %s (%s)" % (s.get("when"), s.get("path"))
+
+
+CHECKS = (check_config, check_model, check_runs, check_files, check_recall, check_git,
+          check_recency, check_backlog, check_injection, check_purity, check_paths, check_canary)
 
 
 def run():

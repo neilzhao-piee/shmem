@@ -781,6 +781,69 @@ class ShmemTest(unittest.TestCase):
         self.assertNotIn("fact S5 STALE", act)   # oldest date, even though appended LAST
         self.assertLess(act.index("FRESH"), act.index("mid1"))  # emitted newest-first
 
+    def test_path_audit_grounding_hotspot(self):
+        # One day claiming many nonexistent /root/ paths = fabricated/overplanned
+        # batch (the 2026-12 translation case: 16 of 20 never existed). Scattered
+        # single claims (normal remote-machine chatter) must NOT alert.
+        import shmem.audit as audit
+        jr = shmem.SM / "journal"
+        jr.mkdir(parents=True, exist_ok=True)
+        blob = "## 2026-12-20 · dsh · batch\n" + "".join(
+            "- 目标文件：/root/batch/out-%d.md\n" % i for i in range(9))
+        calm = "## 2026-12-21 · dsh · one-off\n- 旧脚本在 /root/no-longer-here.sh\n"
+        (jr / "2026-12.md").write_text(blob + calm, encoding="utf-8")
+        s = audit.audit_paths(shmem.SM)
+        self.assertEqual([h["date"] for h in s["hotspots"]], ["2026-12-20"])
+        self.assertEqual(s["hotspots"][0]["missing_root_claims"], 9)
+
+    def test_path_audit_flags_claimed_paths_missing_on_disk(self):
+        # 2026-12: a translation batch claimed 20 target files; 16 never existed.
+        # The audit never rewrites memory — it flags claims vs disk for health.
+        import shmem.audit as audit
+        jr = shmem.SM / "journal"
+        jr.mkdir(parents=True, exist_ok=True)
+        (jr / "2026-12.md").write_text(
+            "## t\n- 决定 部署脚本放在 /etc/hostname 旁边\n"
+            "- 目标文件：/etc/shmem-no-such-file-xyz.md\n"
+            "- 模板：/etc/template/%s.md 不算声明\n", encoding="utf-8")
+        s = audit.audit_paths(shmem.SM)
+        detail_paths = [p for p, _ in s["missing_detail"]]
+        self.assertIn("/etc/shmem-no-such-file-xyz.md", detail_paths)
+        self.assertNotIn("/etc/hostname", detail_paths)
+        self.assertNotIn("/etc/template", detail_paths)  # template not a claim
+        self.assertTrue((shmem.SM / ".audit" / "paths-latest.json").exists())
+
+    def test_canary_gate_rejects_bait_keeps_facts(self):
+        import shmem.audit as audit
+        s = audit.canary(shmem.SM, model=False)
+        self.assertTrue(s["ok"], s["problems"])
+        self.assertEqual(s["path"], "gate-only")
+        self.assertTrue((shmem.SM / ".canary.json").exists())
+
+    def test_health_recency_and_purity(self):
+        import datetime as _dt
+        import shmem.health as health_mod  # aliased: plain `import shmem.health` would shadow
+        jr = shmem.SM / "journal"          # the file-level `shmem` (== shmem.search) binding
+        jr.mkdir(parents=True, exist_ok=True)
+        old = (_dt.datetime.now(summ.TZ) - _dt.timedelta(days=10)).strftime("%Y-%m-%d")
+        recent = (_dt.datetime.now(summ.TZ) - _dt.timedelta(days=1)).strftime("%Y-%m-%d")
+        (jr / "2026-12.md").write_text("### auto-summary · %s · dsh · t\n- fact one\n" % recent,
+                                       encoding="utf-8")
+        status, _, _ = health_mod.check_recency(shmem.SM)
+        self.assertEqual(status, "OK")
+        (jr / "2026-12.md").write_text("### auto-summary · %s · dsh · t\n- fact one\n" % old,
+                                       encoding="utf-8")
+        status, _, _ = health_mod.check_recency(shmem.SM)
+        self.assertEqual(status, "FAIL")
+        # purity: same fact line twice in the digest's newest blocks = WARN
+        (shmem.SM / "DIGEST.md").write_text(
+            "x\n## Recent activity (auto-summary, newest first)\n"
+            "### auto-summary · %s · dsh · a\n- Piee Group is an accounting firm\n"
+            "### auto-summary · %s · dsh · b\n- Piee Group is an accounting firm\n"
+            "\n## Private memory snapshots\n" % (recent, recent), encoding="utf-8")
+        status, _, _ = health_mod.check_purity(shmem.SM)
+        self.assertEqual(status, "WARN")
+
     def test_fact_family_cap_blocks_paraphrase_swarm(self):
         # seen_facts catches EXACT repeats; batch prompts generate PARAPHRASED
         # regurgitation ("The DVR image-history format is stable-v2" and friends).

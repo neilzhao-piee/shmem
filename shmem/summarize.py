@@ -485,6 +485,22 @@ def main(argv=None):
     os.makedirs(os.path.join(ROOT, "journal"), exist_ok=True)
     journal = os.path.join(ROOT, "journal", "%s.md" % month)
     seen = seen_blocks(journal)
+    # Cross-block FACT dedup. Batch subagents share their prompt boilerplate, and
+    # each session re-regurgitated the same "facts" into its own block — one
+    # translation batch wrote 24 near-identical blocks in 2026-12. Seed with every
+    # fact line any journal already carries: a block whose facts are all known
+    # writes nothing, and new facts are counted once per run.
+    def fnorm(line):
+        return re.sub(r"\s+", " ", line.lstrip("- ").strip().casefold())
+    seen_facts = set()
+    for path in glob.glob(os.path.join(os.path.dirname(journal), "*.md")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if line.startswith("- "):
+                        seen_facts.add(fnorm(line))
+        except Exception:
+            pass
     processed = written = 0
     if not ENDPOINT or not MODEL:
         log("no SUMMARIZE_MODEL_URL/SUMMARIZE_MODEL configured — using keyword fallback only")
@@ -535,6 +551,8 @@ def main(argv=None):
             facts = clean_facts(facts_text, date)
             if not facts:
                 facts = clean_facts(heuristic(transcript), date)
+            if facts:
+                facts = "\n".join(l for l in facts.splitlines() if fnorm(l) not in seen_facts)
             processed += 1
             is_fallback = how.startswith("fallback")
             if not facts or facts.strip().upper() == "NONE":
@@ -579,6 +597,8 @@ def main(argv=None):
                 finally:
                     flock(lf, LOCK_UN)
             mark_done(state, sid, marker)  # only after the block is on disk
+            for line in facts.splitlines():
+                seen_facts.add(fnorm(line))
             written += len(facts)
             log("%s %s %s (%d chars)" % (agent, key, how, len(facts)))
             if is_fallback:

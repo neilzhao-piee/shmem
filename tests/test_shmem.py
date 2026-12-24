@@ -781,6 +781,44 @@ class ShmemTest(unittest.TestCase):
         self.assertNotIn("fact S5 STALE", act)   # oldest date, even though appended LAST
         self.assertLess(act.index("FRESH"), act.index("mid1"))  # emitted newest-first
 
+    def test_fact_already_in_journal_is_not_written_again(self):
+        # Batch subagents share their prompt boilerplate; each re-reported the same
+        # "fact" as its own block (24 near-identical blocks from one translation
+        # batch, 2026-12). Cross-block dedup: fact lines any journal already
+        # carries are dropped, and within a run a new fact is written once.
+        old = (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT,
+               summ.MODEL, summ.SOURCES, summ.ask_model)
+        try:
+            jr = shmem.SM / "journal"
+            jr.mkdir(parents=True, exist_ok=True)
+            journal = jr / ("%s.md" % __import__("datetime").datetime.now(summ.TZ).strftime("%Y-%m"))
+            journal.write_text(
+                "### auto-summary · 2026-11-19 · dsh · prior\n"
+                "- Piee Group is an accounting firm in Perth WA.\n", encoding="utf-8")
+            summ.ROOT = str(shmem.SM)
+            summ.STATE = str(shmem.SM / ".state.json")
+            summ.RETRY = str(shmem.SM / ".summarize-retry.json")
+            summ.LOG = str(shmem.SM / ".log")
+            summ.ENDPOINT, summ.MODEL = "http://x.invalid/v1/chat/completions", "m"
+            transcript = "\n".join("决定 部署到 /srv/app 端口 8080 commit abc%03d" % i
+                                   for i in range(30))
+            def fake_model(_t, _d):
+                return ("batch\n- Piee Group is an accounting firm in Perth WA.\n"
+                        "- 已部署 Strata 到 /srv/app 端口 8080 commit abc001")
+            summ.ask_model = fake_model
+            summ.SOURCES = (("dsh", lambda: iter([
+                ("s1", "m1", "t1", transcript, "2026-11-20"),
+                ("s2", "m2", "t2", transcript, "2026-11-20"),
+            ])),)
+            summ.main([])
+            text = journal.read_text(encoding="utf-8")
+            self.assertEqual(text.count("accounting firm"), 1)  # old fact: not repeated
+            self.assertEqual(text.count("已部署 Strata"), 1)      # new fact: written once,
+            self.assertEqual(text.count("### auto-summary"), 2)  # second session wrote nothing
+        finally:
+            (summ.ROOT, summ.STATE, summ.RETRY, summ.LOG, summ.ENDPOINT,
+             summ.MODEL, summ.SOURCES, summ.ask_model) = old
+
     def test_dvr_banner_filtered_from_transcript_and_facts(self):
         # DSH vision-replay injects "[DVR image-history format: stable-v2]" into
         # EVERY session as a pseudo user message. It ended up reported as durable

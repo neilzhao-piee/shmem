@@ -3,6 +3,19 @@
 Notable changes per release. shmem adheres to semantic versioning; the protocol
 itself evolves only through explicit `PROTOCOL.md` revisions.
 
+## [0.11.7] - 2026-12-24
+
+### Fixed
+- **Cross-block fact dedup in the journal.** Batch subagents share their prompt
+  boilerplate, and each session reported the same "facts" as its own block — one
+  translation batch produced 24 near-identical blocks in 2026-12, and their shared
+  line occupied the top of the injected digest. `main()` now seeds a set of every
+  fact line any journal already carries: fact lines already known are dropped, a
+  block whose facts are ALL known writes nothing, and within one run a new fact is
+  written once (the 2nd..Nth batch sessions become quiet no-ops). The 24 existing
+  blocks were merged into one accurate fleet-journal entry (target paths verified
+  against disk — 16 of the 20 claimed paths never existed on disk).
+
 ## [0.11.6] - 2026-12-24
 
 ### Fixed
